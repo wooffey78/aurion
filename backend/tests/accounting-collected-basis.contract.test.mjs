@@ -19,7 +19,8 @@ test('le mode encaissé part des paiements datés et des factures payées sans l
 });
 
 test('un acompte est proratisé sur le total du document, jamais compté en entier', () => {
-  assert.match(source, /Math\.min\(1, amount \/ total\)/);
+  assert.match(source, /Math\.min\(1, Math\.abs\(amount\) \/ total\)/);
+  assert.match(source, /\* ratio \* sign/);
 });
 
 test('le versement libératoire exige l’option oui et sa date d’effet', () => {

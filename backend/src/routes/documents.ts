@@ -215,6 +215,11 @@ export async function documentsRoutes(app:FastifyInstance){
  app.get('/documents/invoices/:id.pdf',async(r,reply)=>generated(r,reply,'invoice',(r.params as any).id,'pdf'));
  app.get('/documents/invoices/:id.docx',async(r,reply)=>generated(r,reply,'invoice',(r.params as any).id,'docx'));
  app.get('/documents/invoices/:id.odt',async(r,reply)=>generated(r,reply,'invoice',(r.params as any).id,'odt'));
+ app.get('/documents/credit-notes/:id.pdf',async(r,reply)=>{
+   const id=String((r.params as any).id),org=r.auth!.organizationId;
+   try{const x=await quotePdf(org,id);if(x.row.document_type!=='credit_note')return reply.code(404).send({error:'NOT_FOUND'});return reply.header('Content-Type','application/pdf').header('Content-Disposition',`inline; filename="avoir-${String(x.row.number||id).replace(/[^A-Za-z0-9_-]/g,'_')}.pdf"`).send(x.buffer)}
+   catch(error:any){if(error?.message==='NOT_FOUND')return reply.code(404).send({error:'NOT_FOUND'});throw error}
+ });
  app.get('/documents/clients/:id.pdf',async(r,reply)=>{let x:any;try{x=await clientPdf(r.auth!.organizationId,(r.params as any).id)}catch(e:any){if(e?.message==='NOT_FOUND')return reply.code(404).send({error:'NOT_FOUND',message:'Client introuvable.'});throw e}reply.header('Content-Type','application/pdf').header('Content-Disposition',`inline; filename="fiche-client-${x.row.id}.pdf"`).send(x.buffer)});
  app.get('/documents/export-all.zip',async(r,reply)=>{
    const org=r.auth!.organizationId,zip=new AdmZip();

@@ -378,6 +378,7 @@ export async function adminRoutes(app:FastifyInstance){
     if (!['pending', 'approved'].includes(String(row.status))) return reply.code(409).send({ error: 'ALREADY_PROCESSED', status: row.status });
     const activity = (await query('select id,name,vat_rate,urssaf_rate,cgv_text from activities where id=$1 and organization_id=$2', [row.activity_id, row.organization_id])).rows[0];
     if (!activity) return reply.code(409).send({ error: 'ACTIVITY_MISSING' });
+    const activityCategory = String(row.activity_code) === 'easyweb' ? 'services_bnc' : 'services_bic';
 
     const body: any = request.body || {};
     const repairs: string[] = Array.isArray(row.repairs) ? row.repairs.map((r: any) => String(r)) : [];
@@ -450,28 +451,30 @@ export async function adminRoutes(app:FastifyInstance){
       version: 2, source: 'site-quote-request', requestId: id,
       vatRatePercent: vatRateBps / 100, vatNotice: vatRateBps === 0 ? 'TVA non applicable, article 293 B du CGI' : null,
       lines, totals, purchaseCostCents, approvedBy: request.auth!.userId,
+      activityCategory,
     };
     await query(
       `insert into quotes(
          id,organization_id,activity_id,client_id,number,document_type,status,intervention,product,
          part_cost,shipping_cost,labor_cost,margin,vat_rate,urssaf_rate,total_ht,total_tva,total_ttc,
          payment_status,warranty_text,cgv_snapshot,client_name_snapshot,client_email_snapshot,client_phone_snapshot,
-         due_at,calculation_snapshot,calculation_version
-       ) values($1,$2,$3,$4,$5,'quote','draft',$6,$7,$8,0,0,0,$9,$10,$11,$12,$13,'unpaid',$14,$15,$16,$17,$18,$19,$20,2)`,
+         due_at,calculation_snapshot,calculation_version,activity_category,category_snapshot
+       ) values($1,$2,$3,$4,$5,'quote','draft',$6,$7,$8,0,0,0,$9,$10,$11,$12,$13,'unpaid',$14,$15,$16,$17,$18,$19,$20,2,$21,$22::jsonb)`,
       [
         quoteId, row.organization_id, row.activity_id, clientId, number, intervention, repairs.join(', ').slice(0, 240),
         purchaseCostCents === null ? 0 : purchaseCostCents / 100, vatRateBps / 100, Number(activity.urssaf_rate || 0),
         totals.htCents / 100, totals.vatCents / 100, totals.ttcCents / 100,
         warrantyText, activity.cgv_text || null, `${row.first_name} ${row.last_name}`.trim(), row.email, row.phone || null,
-        dueAt, JSON.stringify(snapshot),
+        dueAt, JSON.stringify(snapshot), activityCategory,
+        JSON.stringify({ version: '2026', source: 'Référentiel micro 2026', activityCategory, capturedAt: new Date().toISOString() }),
       ],
     );
     let position = 0;
     for (const line of lines) {
       await query(
-        `insert into quote_items(quote_id,position,label,quantity,unit_cost,unit_price,sale_coefficient_percent,kind)
-         values($1,$2,$3,$4,0,$5,0,'service')`,
-        [quoteId, position++, line.label, line.quantity, line.unitPriceHtCents / 100],
+        `insert into quote_items(quote_id,position,label,quantity,unit_cost,unit_price,sale_coefficient_percent,kind,activity_category,vat_rate)
+         values($1,$2,$3,$4,0,$5,0,'service',$6,0)`,
+        [quoteId, position++, line.label, line.quantity, line.unitPriceHtCents / 100, activityCategory],
       );
     }
     await query(

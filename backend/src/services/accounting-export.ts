@@ -1,6 +1,6 @@
 // Bloc 14 — Exports comptables : livre des recettes, journal des ventes, journal des achats,
-// grand livre simplifié, tableau des cotisations/TVA par période, et FEC au format officiel
-// (18 champs, séparateur tabulation) pour les dossiers qui le requièrent.
+// grand livre simplifié, tableau des cotisations/TVA par période, et export FEC de 18 champs
+// au schéma réglementaire (séparateur tabulation) pour les dossiers qui le requièrent.
 //
 // Règles du prompt : auditer les obligations réelles (micro = comptabilité de trésorerie —
 // encaissements/décaissements) ; ne JAMAIS présenter un export comme obligatoire sans preuve ;
@@ -20,12 +20,20 @@ export interface FecOptions { orgId: string; activityId: string | null; year: nu
 /** Journal des recettes (encaissements réels — comptabilité de trésorerie micro). */
 export async function revenueJournal(orgId: string, activityId: string | null, year: number) {
   const rows = (await query(
-    `select p.paid_at,p.amount,q.number invoice_number,q.total_ttc,q.vat_rate,c.name client_name,c.siret client_siret,p.payment_method
-     from invoice_payments p join quotes q on q.id=p.quote_id
-     left join clients c on c.id=q.client_id
-     where p.organization_id=$1 and ($2::uuid is null or q.activity_id=$2::uuid)
-       and date_trunc('year',p.paid_at)=make_date($3,1,1)
-     order by p.paid_at,p.id`,
+    `with cash_rows as (
+       select p.paid_at,p.amount,q.number invoice_number,q.total_ttc,q.total_ht,c.name client_name,c.siret client_siret,p.payment_method,p.id sort_id
+       from invoice_payments p join quotes q on q.id=p.quote_id
+       left join clients c on c.id=q.client_id
+       where p.organization_id=$1 and ($2::uuid is null or q.activity_id=$2::uuid)
+         and q.document_type='invoice' and date_trunc('year',p.paid_at)=make_date($3,1,1)
+       union all
+       select r.paid_at,-r.amount,cn.number,cn.total_ttc,cn.total_ht,c.name,c.siret,r.payment_method,r.id
+       from invoice_refunds r join quotes q on q.id=r.invoice_id and q.organization_id=r.organization_id
+       join quotes cn on cn.id=r.credit_note_id and cn.organization_id=r.organization_id
+       left join clients c on c.id=q.client_id
+       where r.organization_id=$1 and ($2::uuid is null or r.activity_id=$2::uuid)
+         and date_trunc('year',r.paid_at)=make_date($3,1,1)
+     ) select * from cash_rows order by paid_at,sort_id`,
     [orgId, activityId, year],
   )).rows;
   return rows.map(r => ({
@@ -35,8 +43,8 @@ export async function revenueJournal(orgId: string, activityId: string | null, y
     clientSiret: String(r.client_siret || ''),
     method: String(r.payment_method || ''),
     // HT/TVA reconstitués au prorata du règlement (comme monthlyAccounting).
-    ht: Number(r.amount) / (1 + Number(r.vat_rate || 0) / 100),
-    vat: Number(r.amount) - Number(r.amount) / (1 + Number(r.vat_rate || 0) / 100),
+    ht: Number(r.total_ttc || 0) > 0 ? Number(r.amount) * Number(r.total_ht || 0) / Number(r.total_ttc) : Number(r.amount),
+    vat: Number(r.amount) - (Number(r.total_ttc || 0) > 0 ? Number(r.amount) * Number(r.total_ht || 0) / Number(r.total_ttc) : Number(r.amount)),
     amount: Number(r.amount),
   }));
 }
@@ -52,7 +60,7 @@ export async function purchasesJournal(orgId: string, activityId: string | null,
     [orgId, activityId, year],
   )).rows;
   const expenses = (await query(
-    `select spent_on entry_date,'expense' entry_type,amount_ttc-vat_amount amount,label from expense_reports
+    `select spent_on entry_date,'expense' entry_type,amount_ttc amount,label from expense_reports
      where organization_id=$1 and activity_id=$2 and date_trunc('year',spent_on)=make_date($3,1,1) order by spent_on,id`,
     [orgId, activityId, year],
   )).rows;
@@ -65,29 +73,42 @@ export async function buildFec(opts: FecOptions): Promise<{ content: string; deb
     revenueJournal(opts.orgId, opts.activityId, opts.year),
     purchasesJournal(opts.orgId, opts.activityId, opts.year),
   ]);
-  const siren = String(opts.siren || '').replace(/\D/g, '').slice(0, 9);
   const journalCode = 'VT', journalLabel = 'Journal des recettes';
   const lines: string[] = [];
-  const header = ['SirenIdentite', 'AnneeCloture', 'CodeJournal', 'LibelleJournal', 'NumeroFeuille', 'DateOperation', 'LibelleEcriture', 'NumeroCompte', 'CodeClient', 'LibelleClient', 'NumeroPiece', 'DatePiece', 'MontantDebit', 'MontantCredit', 'LettrageEx', 'CodeLettrage', 'DateLettrage', 'ValidDateLint'].join('\t');
+  const header = ['JournalCode','JournalLib','EcritureNum','EcritureDate','CompteNum','CompteLib','CompAuxNum','CompAuxLib','PieceRef','PieceDate','EcritureLib','Debit','Credit','EcritureLet','DateLet','ValidDate','Montantdevise','Idevise'].join('\t');
   lines.push(header);
   let debit = 0, credit = 0, count = 0;
   const push = (vals: string[]) => { lines.push(vals.join('\t')); count++; };
-  for (const r of rev) {
+  const amountValue = (n: number) => money(Math.round(n * 100) / 100);
+  for (const [index,r] of rev.entries()) {
     const date = fecDate(r.date) || `${opts.year}1231`;
-    const piece = fecDate(r.date);
-    const label = esc(`Facture ${r.invoice} — ${r.client}`);
-    push([siren, String(opts.year), journalCode, journalLabel, '001', date, label, '512000', '', '', piece, piece, money(r.amount), '0.00', '', '', '', date]);
-    debit += r.amount;
-    push([siren, String(opts.year), journalCode, journalLabel, '001', date, label, r.clientSiret ? '411000' : '706000', '', esc(r.client), piece, piece, '0.00', money(r.amount), '', '', '', date]);
-    credit += r.amount;
+    const piece = String(r.invoice || `REC-${date}-${index+1}`).slice(0,40);
+    const pieceDate = date;
+    const refunded = Number(r.amount) < 0;
+    const amount = Math.abs(Number(r.amount));
+    const label = esc(`${refunded?'Remboursement avoir':'Facture '+r.invoice} — ${r.client}`);
+    const entry = `VT${opts.year}${String(index+1).padStart(8,'0')}`;
+    if(refunded){
+      push([journalCode,journalLabel,entry,date,'706000','Prestations de services','','',piece,pieceDate,label,amountValue(amount),'0.00','','',date,amountValue(amount),'EUR']);
+      debit += amount;
+      push([journalCode,journalLabel,entry,date,'512000','Banque','','',piece,pieceDate,label,'0.00',amountValue(amount),'','',date,amountValue(amount),'EUR']);
+      credit += amount;
+    }else{
+      push([journalCode,journalLabel,entry,date,'512000','Banque','','',piece,pieceDate,label,amountValue(amount),'0.00','','',date,amountValue(amount),'EUR']);
+      debit += amount;
+      push([journalCode,journalLabel,entry,date,'706000','Prestations de services','','',piece,pieceDate,label,'0.00',amountValue(amount),'','',date,amountValue(amount),'EUR']);
+      credit += amount;
+    }
   }
   const paJournal = 'AC', paLabel = 'Journal des achats';
-  for (const r of purchases) {
+  for (const [index,r] of purchases.entries()) {
     const date = fecDate(r.date) || `${opts.year}1231`;
     const label = esc(r.label || r.type);
-    push([siren, String(opts.year), paJournal, paLabel, '001', date, label, '606000', '', '', date, date, money(r.amount), '0.00', '', '', '', date]);
+    const piece = `ACH-${date}-${index+1}`.slice(0,40);
+    const entry = `AC${opts.year}${String(index+1).padStart(8,'0')}`;
+    push([paJournal,paLabel,entry,date,'606000','Achats et charges','','',piece,date,label,amountValue(r.amount),'0.00','','',date,amountValue(r.amount),'EUR']);
     debit += r.amount;
-    push([siren, String(opts.year), paJournal, paLabel, '001', date, label, '512000', '', '', date, date, '0.00', money(r.amount), '', '', '', date]);
+    push([paJournal,paLabel,entry,date,'512000','Banque','','',piece,date,label,'0.00',amountValue(r.amount),'','',date,amountValue(r.amount),'EUR']);
     credit += r.amount;
   }
   return { content: lines.join('\n') + '\n', debitTotal: Math.round(debit * 100) / 100, creditTotal: Math.round(credit * 100) / 100, entryCount: count };
@@ -111,9 +132,9 @@ export async function simplifiedLedgerCsv(opts: FecOptions): Promise<string> {
   for (const line of fec.content.split('\n').slice(1)) {
     if (!line.trim()) continue;
     const cols = line.split('\t');
-    const account = cols[7] || '—';
+    const account = cols[4] || '—';
     const cur = byAccount.get(account) || { debit: 0, credit: 0 };
-    cur.debit += Number(cols[12] || 0); cur.credit += Number(cols[13] || 0);
+    cur.debit += Number(cols[11] || 0); cur.credit += Number(cols[12] || 0);
     byAccount.set(account, cur);
   }
   const lines = ['Compte;Total débit;Total crédit'];

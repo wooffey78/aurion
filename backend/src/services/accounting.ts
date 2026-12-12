@@ -7,7 +7,7 @@ export async function monthlyAccounting(orgId:string,activityId:string,year?:num
  const filter=year?"and date_trunc('year',paid_at)=make_date($3,1,1)":'';
  const params:any[]=[orgId,activityId];if(year)params.push(year);
  const entParams:any[]=[orgId,activityId];if(year)entParams.push(year);
- const [inv,ent,exp]=await Promise.all([query(`
+ const [inv,ent,exp,refunds]=await Promise.all([query(`
    -- 15.4.61 — CROISEMENT DES SOURCES D'ENCAISSEMENT : jusqu'ici, seules les lignes de
    -- invoice_payments alimentaient la comptabilité de trésorerie. Les factures marquées
    -- payées SANS ligne de paiement (saisie directe, import de données Excel, historique)
@@ -67,9 +67,17 @@ export async function monthlyAccounting(orgId:string,activityId:string,year?:num
    from allocated where true ${filter}
    group by 1`,params),query(`select date_trunc('month',entry_date)::date as "month",coalesce(sum(case when entry_type='purchase' then amount else 0 end),0)::numeric purchases,coalesce(sum(case when entry_type='social' then amount else 0 end),0)::numeric social,coalesce(sum(case when entry_type='sav' then amount else 0 end),0)::numeric sav from accounting_entries where organization_id=$1 and activity_id=$2 and voided_at is null ${year?"and date_trunc('year',entry_date)=make_date($3,1,1)":''} group by 1`,entParams),
   // Notes de frais (15.4.0) : montant HT en achats, TVA en TVA déductible, au mois de la dépense.
-  query(`select date_trunc('month',spent_on)::date as "month",coalesce(sum(amount_ttc-vat_amount),0)::numeric ht,coalesce(sum(vat_amount),0)::numeric vat from expense_reports where organization_id=$1 and activity_id=$2 ${year?"and date_trunc('year',spent_on)=make_date($3,1,1)":''} group by 1`,entParams)]);
+  query(`select date_trunc('month',spent_on)::date as "month",coalesce(sum(amount_ttc-vat_amount),0)::numeric ht,coalesce(sum(vat_amount),0)::numeric vat from expense_reports where organization_id=$1 and activity_id=$2 ${year?"and date_trunc('year',spent_on)=make_date($3,1,1)":''} group by 1`,entParams),
+  query(`select date_trunc('month',r.paid_at)::date as "month",
+    coalesce(sum(r.amount*case when cn.total_ttc>0 then cn.total_ht/cn.total_ttc else 1 end),0)::numeric ht,
+    coalesce(sum(r.amount-r.amount*case when cn.total_ttc>0 then cn.total_ht/cn.total_ttc else 1 end),0)::numeric vat,
+    coalesce(sum(r.amount*case when cn.total_ttc>0 then cn.total_ht/cn.total_ttc else 1 end*
+      coalesce((select sum(coalesce((c->>'rate')::numeric,0)) from jsonb_array_elements(case when jsonb_typeof(cn.contribution_snapshot)='array' then cn.contribution_snapshot else '[]'::jsonb end) c where coalesce(c->>'basis','ca_ht')='ca_ht'),cn.urssaf_rate,0)/100),0)::numeric social
+    from invoice_refunds r join quotes cn on cn.id=r.credit_note_id and cn.organization_id=r.organization_id
+    where r.organization_id=$1 and r.activity_id=$2 ${year?"and date_trunc('year',r.paid_at)=make_date($3,1,1)":''} group by 1`,entParams)]);
  const byMonth=new Map<string,MonthRow>();
  for(const r of inv.rows){const k=r.month.toISOString().slice(0,10);byMonth.set(k,{month:r.month,revenueHt:n(r.revenue_ht),vat:n(r.vat),purchases:n(r.purchases),purchaseVat:n(r.purchase_vat),social:n(r.social),mileage:n(r.mileage),invoiceCount:Number(r.invoice_count||0)})}
+ for(const r of refunds.rows){const k=r.month.toISOString().slice(0,10);const cur:MonthRow=byMonth.get(k)||{month:r.month,revenueHt:0,vat:0,purchases:0,purchaseVat:0,social:0,mileage:0,invoiceCount:0};cur.revenueHt-=n(r.ht);cur.vat-=n(r.vat);cur.social-=n(r.social);byMonth.set(k,cur)}
  for(const r of ent.rows){const k=r.month.toISOString().slice(0,10);const cur=byMonth.get(k)||{month:r.month,revenueHt:0,vat:0,purchases:0,purchaseVat:0,social:0,mileage:0,invoiceCount:0};cur.purchases+=n(r.purchases);cur.social+=n(r.social);cur.revenueHt+=n(r.sav);byMonth.set(k,cur)}
  for(const r of exp.rows){const k=r.month.toISOString().slice(0,10);const cur:MonthRow=byMonth.get(k)||{month:r.month,revenueHt:0,vat:0,purchases:0,purchaseVat:0,social:0,mileage:0,invoiceCount:0};cur.purchases+=n(r.ht);cur.purchaseVat+=n(r.vat);cur.expenseReports=(cur.expenseReports||0)+n(r.ht);byMonth.set(k,cur)}
  return [...byMonth.values()].sort((a,b)=>+new Date(b.month)-+new Date(a.month));

@@ -1508,7 +1508,7 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
 
   app.get('/electronic-invoicing/profile',async r=>{const row=(await query('select * from electronic_invoice_profiles where organization_id=$1',[r.auth!.organizationId])).rows[0]||{};return {platformName:row.platform_name||null,platformIdentifier:row.platform_identifier||null,registrationStatus:row.registration_status||'not_registered',routingIdentifier:row.routing_identifier||null,integrationStatus:'not_integrated',transmissionAvailable:false};});
   app.patch('/electronic-invoicing/profile',async(r,reply)=>{const b:any=r.body||{};const status=['not_registered','candidate','registered'].includes(b.registrationStatus)?b.registrationStatus:'not_registered';await query(`insert into electronic_invoice_profiles(organization_id,platform_name,platform_identifier,registration_status,routing_identifier,updated_at) values($1,$2,$3,$4,$5,now()) on conflict(organization_id) do update set platform_name=excluded.platform_name,platform_identifier=excluded.platform_identifier,registration_status=excluded.registration_status,routing_identifier=excluded.routing_identifier,updated_at=now()`,[r.auth!.organizationId,b.platformName||null,b.platformIdentifier||null,status,b.routingIdentifier||null]);return {ok:true,status};});
-  app.get('/quotes',async r=>(await query(`select q.*,q.catalog_pricing as "catalogPricing",q.coefficient_unit as "coefficientUnit",q.coefficient_value as "coefficientValue",coalesce((select sum(ir.penalty_amount) from invoice_reminders ir where ir.quote_id=q.id),0)::numeric total_penalty_amount,coalesce((select json_agg(json_build_object('id',ir.id,'reminderNumber',ir.reminder_number,'penaltyAmount',ir.penalty_amount,'createdAt',ir.sent_at) order by ir.reminder_number) from invoice_reminders ir where ir.quote_id=q.id),'[]'::json) reminders,c.name client_name,c.email client_email,coalesce((select json_agg(json_build_object('id',i.id,'label',i.label,'quantity',i.quantity,'unitCost',i.unit_cost,'unitPrice',i.unit_price,'saleCoefficientPercent',i.sale_coefficient_percent,'photoKey',i.photo_key,'partId',i.part_id,'activityCategory',i.activity_category,'kind',i.kind) order by i.position) from quote_items i where i.quote_id=q.id),'[]'::json) items,coalesce((select json_agg(json_build_object('id',w.id,'scopeType',w.scope_type,'policyName',w.policy_name,'endsAt',w.ends_at,'remainingDays',greatest(0,ceil(extract(epoch from(w.ends_at-now()))/86400.0)::int)) order by w.ends_at) from warranties w where w.quote_id=q.id and w.ends_at>now()),'[]'::json) warranties,exists(select 1 from email_outbox o where o.quote_id=q.id and o.status='pending') email_pending from quotes q left join clients c on c.id=q.client_id where q.organization_id=$1 and ($2::uuid is null or q.activity_id=$2) order by q.created_at desc`,[r.auth!.organizationId,activityId(r)])).rows);
+  app.get('/quotes',async r=>(await query(`select q.*,q.catalog_pricing as "catalogPricing",q.coefficient_unit as "coefficientUnit",q.coefficient_value as "coefficientValue",coalesce((select sum(ir.penalty_amount) from invoice_reminders ir where ir.quote_id=q.id),0)::numeric total_penalty_amount,aurion_invoice_amount_due(q.id) amount_due,coalesce((select sum(cn.total_ttc) from quotes cn where cn.reverses_document_id=q.id and cn.organization_id=q.organization_id and cn.document_type='credit_note' and lower(coalesce(cn.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')),0)::numeric credit_total,coalesce((select sum(rf.amount) from invoice_refunds rf where rf.credit_note_id=q.id and rf.organization_id=q.organization_id),0)::numeric refunded_amount,coalesce((select json_agg(json_build_object('id',cn.id,'number',cn.number,'totalTtc',cn.total_ttc,'status',cn.status,'refundTotal',coalesce((select sum(rf.amount) from invoice_refunds rf where rf.credit_note_id=cn.id),0)) order by cn.created_at) from quotes cn where cn.reverses_document_id=q.id and cn.organization_id=q.organization_id and cn.document_type='credit_note' and lower(coalesce(cn.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')),'[]'::json) credit_notes,coalesce((select json_agg(json_build_object('id',ir.id,'reminderNumber',ir.reminder_number,'penaltyAmount',ir.penalty_amount,'createdAt',ir.sent_at) order by ir.reminder_number) from invoice_reminders ir where ir.quote_id=q.id),'[]'::json) reminders,c.name client_name,c.email client_email,coalesce((select json_agg(json_build_object('id',i.id,'label',i.label,'quantity',i.quantity,'unitCost',i.unit_cost,'unitPrice',i.unit_price,'saleCoefficientPercent',i.sale_coefficient_percent,'photoKey',i.photo_key,'partId',i.part_id,'activityCategory',i.activity_category,'kind',i.kind) order by i.position) from quote_items i where i.quote_id=q.id),'[]'::json) items,coalesce((select json_agg(json_build_object('id',w.id,'scopeType',w.scope_type,'policyName',w.policy_name,'endsAt',w.ends_at,'remainingDays',greatest(0,ceil(extract(epoch from(w.ends_at-now()))/86400.0)::int)) order by w.ends_at) from warranties w where w.quote_id=q.id and w.ends_at>now()),'[]'::json) warranties,exists(select 1 from email_outbox o where o.quote_id=q.id and o.status='pending') email_pending from quotes q left join clients c on c.id=q.client_id where q.organization_id=$1 and ($2::uuid is null or q.activity_id=$2) order by q.created_at desc`,[r.auth!.organizationId,activityId(r)])).rows);
   app.get('/invoices/:id/electronic-data',async(r,reply)=>{const id=String((r.params as any).id),org=r.auth!.organizationId;const q=(await query(`select q.*,c.name client_name,c.email client_email,c.address client_address,o.name company_name,o.siren,o.siret from quotes q left join clients c on c.id=q.client_id join organizations o on o.id=q.organization_id where q.id=$1 and q.organization_id=$2 and q.document_type='invoice'`,[id,org])).rows[0];if(!q)return reply.code(404).send({error:'NOT_FOUND'});const items=(await query('select label,quantity,unit_price from quote_items where quote_id=$1 order by position',[id])).rows;const payload=buildStructuredInvoice(q,items);await query('update quotes set structured_invoice=$1,electronic_status=\'prepared_not_transmitted\' where id=$2 and organization_id=$3',[payload,id,org]);return payload;});
   app.post('/quotes',async(r,reply)=>{
     const parsedBody=quoteCreateInputSchema.safeParse(r.body);
@@ -1571,7 +1571,9 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     const number=await nextNumber(org,documentType==='invoice'?'FAC':'DEV');
     const id=crypto.randomUUID();
     const cgv=(await query('select cgv_text from activities where id=$1 and organization_id=$2',[aid,org])).rows[0]?.cgv_text||null;
-    const status=documentType==='invoice'?'issued':'draft';
+    // L'écriture et toutes les lignes doivent exister avant l'émission : les triggers SQL
+    // rendent ensuite le contenu immuable. Le document est émis à la fin de la transaction.
+    const status='draft';
     const invoiceAddressSource=['client','intervention','free'].includes(String(b.invoiceAddressSource))?String(b.invoiceAddressSource):'client';
     const billingAddress=invoiceAddressSource==='free'
       ?String(b.billingAddress||'').trim()||null
@@ -1638,6 +1640,7 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
           const cl=(await clientDb.query('select name,email,phone from clients where id=$1 and organization_id=$2',[b.clientId,org])).rows[0];
           await clientDb.query(`update quotes set client_name_snapshot=$1,client_email_snapshot=$2,client_phone_snapshot=$3 where id=$4 and organization_id=$5`,[cl?.name||null,cl?.email||null,cl?.phone||null,id,org]);
         }
+        if(documentType==='invoice')await clientDb.query("update quotes set status='issued',updated_at=now() where id=$1 and organization_id=$2",[id,org]);
       });
     }catch(e:any){r.log.error({err:e,quoteId:id,documentType},'quote/invoice creation failed');return reply.code(500).send({error:'QUOTE_SAVE_FAILED',message:String(e?.message||'Le devis ou la facture n’a pas pu être enregistré.')});}
     if(b.clientId){try{await pauseClientTimer(org,r.auth!.userId,b.clientId)}catch(error){r.log.warn({err:error,quoteId:id,clientId:b.clientId},'client timer pause skipped after document save')}}
@@ -1666,15 +1669,12 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
       if(Array.isArray(b.items))for(const it of b.items)it.activityCategory=normalizeCategoryInput(it.activityCategory);
     }catch(e:any){return reply.code(400).send({error:'INVALID_INPUT',message:String(e?.message||e)})}
 
-    const cur=(await query('select id,activity_id,client_id,intervention_address_id,intervention_address_snapshot,margin_coefficient_percent,coefficient_value,coefficient_unit,coefficient_basis,payment_status,document_type,catalog_pricing,sent_at,mileage_mode,mileage_km,mileage_rate,mileage_total,mileage_internal_rate,mileage_client_rate,labor_internal_cost_ht,labor_selling_ht,vat_rate,urssaf_rate,shipping_cost,part_cost,final_price_ttc,total_ttc,warranty_text,due_at,purchase_vat_mode,purchase_vat_rate,contribution_snapshot,activity_category from quotes where id=$1 and organization_id=$2',[id,org])).rows[0];
+    const cur=(await query('select id,activity_id,client_id,intervention_address_id,intervention_address_snapshot,margin_coefficient_percent,coefficient_value,coefficient_unit,coefficient_basis,payment_status,document_type,status,catalog_pricing,sent_at,mileage_mode,mileage_km,mileage_rate,mileage_total,mileage_internal_rate,mileage_client_rate,labor_internal_cost_ht,labor_selling_ht,vat_rate,urssaf_rate,shipping_cost,part_cost,final_price_ttc,total_ttc,warranty_text,due_at,purchase_vat_mode,purchase_vat_rate,contribution_snapshot,activity_category from quotes where id=$1 and organization_id=$2',[id,org])).rows[0];
     if(!cur)return reply.code(404).send({error:'NOT_FOUND'});
-    // Prompt 07 — immuabilité du document émis AVEC règlements enregistrés : modifier les
-    // montants/lignes d'une facture partiellement ou totalement réglée romprait l'allocution
-    // des paiements et la comptabilité — refus déterministe ; les corrections passent par les
-    // voies auditées existantes (correction de règlement 097). La modification d'une facture
-    // envoyée mais NON réglée reste possible (fonctionnalité step14 conservée).
-    if(cur.document_type==='invoice'&&cur.payment_status!=='unpaid'){
-      return reply.code(409).send({error:'DOCUMENT_LOCKED',message:'Cette facture a des règlements enregistrés : elle n’est plus modifiable. Corrigez via une correction de règlement audité, ou annulez le document (après correction) et rédigez un nouveau document.'});
+    // Un document émis est immuable dès l'émission, même sans règlement. Toute correction
+    // financière passe par un avoir afin de préserver le snapshot et l'historique.
+    if(['invoice','credit_note'].includes(String(cur.document_type))&&!['draft','brouillon'].includes(String(cur.status||'').toLowerCase())){
+      return reply.code(409).send({error:'DOCUMENT_LOCKED',message:'Ce document est émis et immuable. Émettez un avoir pour corriger ses montants.'});
     }
     if(!b.intervention&&b.intervention!==undefined)return reply.code(400).send({error:'INVALID_INPUT',message:'La prestation est obligatoire.'});
     const currentItems= b.items===undefined
@@ -1777,8 +1777,13 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     let gen:any[]=[];
     try{
       await beginTenant(client);
-      const exists=await client.query('select id from quotes where id=$1 and organization_id=$2 for update',[id,org]);
+      const exists=await client.query('select id,document_type,status from quotes where id=$1 and organization_id=$2 for update',[id,org]);
       if(!exists.rowCount){await client.query('rollback');return reply.code(404).send({error:'NOT_FOUND'});}
+      const doc=exists.rows[0];
+      if(['invoice','credit_note'].includes(String(doc.document_type))&&!['draft','brouillon'].includes(String(doc.status||'').toLowerCase())){
+        await client.query('rollback');
+        return reply.code(409).send({error:'DOCUMENT_IMMUTABLE',message:'Un document émis ne peut pas être supprimé. Émettez un avoir pour corriger une facture.'});
+      }
       // Prompt 08 — la disparition de la cause libère les réservations actives liées au
       // document (réserver n'est pas consommer : les quantités retournent au disponible).
       await releaseQuoteReservations(client,org,id,'Document supprimé');
@@ -1835,6 +1840,7 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
       const q=(await client.query(`select id,status,document_type,payment_status,amount_paid,canceled_at from quotes where id=$1 and organization_id=$2 for update`,[id,org])).rows[0];
       if(!q)return {ok:false as const,status:404,error:'NOT_FOUND',message:'Document introuvable.'};
       if(q.canceled_at||['canceled','cancelled','annulé','annule','void','deleted'].includes(String(q.status||'').toLowerCase()))return {ok:false as const,status:409,error:'ALREADY_CANCELED',message:'Ce document est déjà annulé.'};
+      if(q.document_type==='credit_note')return {ok:false as const,status:409,error:'CREDIT_NOTE_IMMUTABLE',message:'Un avoir émis est immuable et ne peut pas être annulé. Adressez-vous à votre expert-comptable pour la correction à enregistrer.'};
       // Une facture avec règlements enregistrés n'est jamais annulée silencieusement :
       // les corrections passent par la correction de règlement audité (bloc 11).
       if(q.document_type==='invoice'&&(Number(q.amount_paid||0)>0||q.payment_status!=='unpaid')){
@@ -1962,31 +1968,107 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     if(converted.clientId){try{await stopClientTimer(org,r.auth!.userId,converted.clientId)}catch(error){r.log.warn({err:error,documentId:id,clientId:converted.clientId},'client timer stop skipped after conversion')}}
     return {number:converted.number,emailStatus,integrityRecorded};
   });
+  // Avoir complet rattaché à la facture d'origine. Le document source reste immuable ;
+  // l'émission du nouvel avoir est la seule correction financière autorisée.
+  app.post('/invoices/:id/credit-notes',async(r,reply)=>{
+    const org=r.auth!.organizationId,id=String((r.params as any).id),reason=String((r.body as any)?.reason||'').trim().slice(0,400);
+    if(reason.length<3)return reply.code(400).send({error:'REASON_REQUIRED',message:'Indiquez le motif de l’avoir.'});
+    const outcome=await withTransaction(async client=>{
+      const invoice=(await client.query(`select * from quotes where id=$1 and organization_id=$2 and document_type='invoice' for update`,[id,org])).rows[0];
+      if(!invoice)return {ok:false as const,status:404,error:'NOT_FOUND',message:'Facture introuvable.'};
+      if(['canceled','cancelled','annulé','annule','void','deleted'].includes(String(invoice.status||'').toLowerCase()))return {ok:false as const,status:409,error:'INVOICE_CANCELED',message:'Une facture annulée ne peut pas recevoir d’avoir.'};
+      const prior=Number((await client.query(`select coalesce(sum(total_ttc),0) total from quotes where organization_id=$1 and reverses_document_id=$2 and document_type='credit_note' and lower(coalesce(status,'')) not in ('draft','brouillon','canceled','cancelled','annulé','annule','void','deleted')`,[org,id])).rows[0]?.total||0);
+      if(prior>0.005)return {ok:false as const,status:409,error:'CREDIT_ALREADY_ISSUED',message:'Un avoir complet est déjà rattaché à cette facture.'};
+      const items=(await client.query(`select position,label,quantity,unit_price,kind,activity_category,vat_rate from quote_items where quote_id=$1 order by position`,[id])).rows;
+      const creditId=crypto.randomUUID(),number=await nextNumber(org,'AVO',client);
+      const snapshot={version:1,source:'credit-note',reason,reversesDocumentId:id,invoiceNumber:invoice.number,totals:{ht:Number(invoice.total_ht||0),vat:Number(invoice.total_tva||0),ttc:Number(invoice.total_ttc||0)},issuedAt:new Date().toISOString(),lines:items};
+      await client.query(`insert into quotes(id,organization_id,activity_id,client_id,number,document_type,status,intervention,product,
+        part_cost,shipping_cost,labor_cost,margin,vat_rate,urssaf_rate,total_ht,total_tva,total_ttc,final_price_ttc,payment_status,amount_paid,
+        cgv_snapshot,client_name_snapshot,client_email_snapshot,client_phone_snapshot,calculation_snapshot,calculation_version,
+        activity_category,category_snapshot,reverses_document_id,invoice_address_source,billing_address_snapshot)
+        values($1,$2,$3,$4,$5,'credit_note','draft',$6,$7,0,0,0,0,$8,$9,$10,$11,$12,$12,'unpaid',0,$13,$14,$15,$16,$17,2,$18,$19::jsonb,$20,$21,$22)`,[
+        creditId,org,invoice.activity_id,invoice.client_id,number,`Avoir de la facture ${invoice.number} — ${reason}`,invoice.product,
+        Number(invoice.vat_rate||0),Number(invoice.urssaf_rate||0),Number(invoice.total_ht||0),Number(invoice.total_tva||0),Number(invoice.total_ttc||0),
+        invoice.cgv_snapshot,invoice.client_name_snapshot,invoice.client_email_snapshot,invoice.client_phone_snapshot,JSON.stringify(snapshot),
+        invoice.activity_category,JSON.stringify(invoice.category_snapshot||{}),id,invoice.invoice_address_source,invoice.billing_address_snapshot,
+      ]);
+      if(items.length){
+        for(const item of items)await client.query(`insert into quote_items(quote_id,position,label,quantity,unit_cost,unit_price,kind,activity_category,vat_rate)
+          values($1,$2,$3,$4,0,$5,$6,$7,$8)`,[creditId,item.position,item.label,item.quantity,item.unit_price,item.kind||'service',item.activity_category||invoice.activity_category,item.vat_rate??invoice.vat_rate]);
+      }else{
+        await client.query(`insert into quote_items(quote_id,position,label,quantity,unit_cost,unit_price,kind,activity_category,vat_rate)
+          values($1,0,$2,1,0,$3,'service',$4,$5)`,[creditId,`Avoir facture ${invoice.number}`,Number(invoice.total_ht||0),invoice.activity_category,invoice.vat_rate]);
+      }
+      await client.query(`update quotes set status='issued',updated_at=now() where id=$1 and organization_id=$2`,[creditId,org]);
+      await recordStatusHistory(client,org,creditId,'draft','issued',reason,r.auth!.userId);
+      return {ok:true as const,id:creditId,number,totalHt:Number(invoice.total_ht||0),totalVat:Number(invoice.total_tva||0),totalTtc:Number(invoice.total_ttc||0)};
+    });
+    if(!outcome.ok)return reply.code(outcome.status).send({error:outcome.error,message:outcome.message});
+    return reply.code(201).send({...outcome,pdfUrl:`/documents/credit-notes/${outcome.id}.pdf`});
+  });
+  app.get('/invoices/:id/credit-notes',async(r,reply)=>{
+    const org=r.auth!.organizationId,id=String((r.params as any).id);
+    const invoice=(await query(`select id from quotes where id=$1 and organization_id=$2 and document_type='invoice'`,[id,org])).rows[0];
+    if(!invoice)return reply.code(404).send({error:'NOT_FOUND'});
+    return {creditNotes:(await query(`select cn.id,cn.number,cn.status,cn.total_ht,cn.total_tva,cn.total_ttc,cn.created_at,
+      coalesce((select sum(r.amount) from invoice_refunds r where r.credit_note_id=cn.id and r.organization_id=cn.organization_id),0) refunded_amount
+      from quotes cn where cn.organization_id=$1 and cn.reverses_document_id=$2 and cn.document_type='credit_note' order by cn.created_at`,[org,id])).rows};
+  });
+  app.post('/invoices/:id/refunds',async(r,reply)=>{
+    const org=r.auth!.organizationId,id=String((r.params as any).id),body:any=r.body||{};
+    const creditNoteId=String(body.creditNoteId||'');
+    if(!/^[0-9a-f-]{36}$/i.test(creditNoteId))return reply.code(400).send({error:'CREDIT_NOTE_REQUIRED'});
+    const amount=Math.round(Number(String(body.amount??'').replace(',','.'))*100)/100;
+    if(!Number.isFinite(amount)||amount<=0)return reply.code(400).send({error:'INVALID_AMOUNT'});
+    const methodMap:Record<string,string>={transfer:'transfer',card:'card',cash:'cash',cheque:'check',check:'check',online:'online',other:'other'};
+    const method=methodMap[String(body.paymentMethod||'').toLowerCase()];
+    if(!method)return reply.code(400).send({error:'INVALID_PAYMENT_METHOD'});
+    let paidAt:Date;try{paidAt=normalizePaymentDate(body.paidAt)}catch{return reply.code(400).send({error:'INVALID_DATE'});}
+    await assertPeriodOpen(org,paidAt);
+    const outcome=await withTransaction(async client=>{
+      const invoice=(await client.query(`select id,activity_id from quotes where id=$1 and organization_id=$2 and document_type='invoice' for update`,[id,org])).rows[0];
+      if(!invoice)return {ok:false as const,status:404,error:'NOT_FOUND',message:'Facture introuvable.'};
+      const credit=(await client.query(`select id,total_ttc,reverses_document_id,status from quotes where id=$1 and organization_id=$2 and document_type='credit_note' for update`,[creditNoteId,org])).rows[0];
+      if(!credit||credit.reverses_document_id!==id||['draft','canceled','cancelled','void','deleted'].includes(String(credit.status||'').toLowerCase()))return {ok:false as const,status:409,error:'CREDIT_NOTE_INVALID',message:'L’avoir émis doit être rattaché à cette facture.'};
+      const totals=(await client.query(`select coalesce((select sum(amount) from invoice_payments where organization_id=$1 and quote_id=$2),0) paid,
+        coalesce((select sum(amount) from invoice_refunds where organization_id=$1 and invoice_id=$2),0) refunded,
+        coalesce((select sum(amount) from invoice_refunds where organization_id=$1 and credit_note_id=$3),0) note_refunded`,[org,id,creditNoteId])).rows[0];
+      const cashRemaining=Math.max(0,Math.max(Number(totals.paid||0),Number((await client.query(`select amount_paid from quotes where id=$1 and organization_id=$2`,[id,org])).rows[0]?.amount_paid||0))-Number(totals.refunded||0));
+      const noteRemaining=Math.max(0,Number(credit.total_ttc||0)-Number(totals.note_refunded||0));
+      if(amount>cashRemaining+0.005||amount>noteRemaining+0.005)return {ok:false as const,status:409,error:'REFUND_EXCEEDS_BALANCE',message:`Remboursement maximal disponible : ${Math.min(cashRemaining,noteRemaining).toFixed(2)} €.`};
+      const refundId=crypto.randomUUID();
+      await client.query(`insert into invoice_refunds(id,organization_id,activity_id,invoice_id,credit_note_id,amount,paid_at,payment_method,reference,note,created_by)
+        values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,[refundId,org,invoice.activity_id,id,creditNoteId,amount,paidAt,method,String(body.reference||'').trim().slice(0,160)||null,String(body.note||'').trim().slice(0,2000)||null,r.auth!.userId]);
+      return {ok:true as const,id:refundId,amount,paidAt};
+    });
+    if(!outcome.ok)return reply.code(outcome.status).send({error:outcome.error,message:outcome.message});
+    return reply.code(201).send(outcome);
+  });
   app.get('/invoices/:id/installments',async(r,reply)=>{const id=String((r.params as any).id),org=r.auth!.organizationId;const q=(await query("select id,number,total_ttc from quotes where id=$1 and organization_id=$2 and document_type='invoice'",[id,org])).rows[0];if(!q)return reply.code(404).send({error:'NOT_FOUND'});return {invoice:q,installments:(await query('select id,installment_number,due_at,amount_due,amount_paid,status from invoice_installments where quote_id=$1 and organization_id=$2 order by installment_number',[id,org])).rows};});
   app.post('/invoices/:id/installments',async(r,reply)=>{
     const id=String((r.params as any).id),org=r.auth!.organizationId,b:any=r.body||{};
     const outcome=await withTransaction(async client=>{
-      const q=(await client.query("select id,total_ttc,amount_paid,payment_status from quotes where id=$1 and organization_id=$2 and document_type='invoice' for update",[id,org])).rows[0];
+      const q=(await client.query("select id,total_ttc,amount_paid,payment_status,aurion_invoice_amount_due(id) amount_due from quotes where id=$1 and organization_id=$2 and document_type='invoice' for update",[id,org])).rows[0];
       if(!q)return {ok:false as const,status:404,error:'NOT_FOUND',message:'Facture introuvable.'};
       // Bloc 1 — une facture entièrement réglée n'accepte plus d'échéancier actif : refus déterministe.
-      if(q.payment_status==='paid')return {ok:false as const,status:409,error:'ALREADY_PAID',message:'Cette facture est déjà entièrement réglée : plus d\'échéancier à planifier.'};
+      const amountDue=Number(q.amount_due||0);
+      if(amountDue<=0.005)return {ok:false as const,status:409,error:'ALREADY_PAID',message:'Cette facture est déjà entièrement réglée : plus d\'échéancier à planifier.'};
       let plan:ReturnType<typeof buildInstallmentPlan>;
       try{
-        plan=buildInstallmentPlan(Number(q.total_ttc||0),{
+        plan=buildInstallmentPlan(amountDue,{
           installments:Array.isArray(b.installments)?b.installments:undefined,
           count:b.count,startDate:b.startDate,intervalDays:b.intervalDays,
         });
       }catch(error:any){
         const code=String(error?.message||'INVALID_INSTALLMENT_PLAN');
         const message=code==='INSTALLMENTS_TOTAL_MISMATCH'
-          ?`L’échéancier doit totaliser ${Number(q.total_ttc||0).toFixed(2)} €.`
+          ?`L’échéancier doit totaliser ${amountDue.toFixed(2)} €.`
           :code==='INSTALLMENT_LIMIT'
             ?'Un échéancier ne peut pas dépasser 120 échéances.'
             :'Vérifiez le nombre, les dates et les montants de chaque échéance.';
         return {ok:false as const,status:400,error:code,message};
       }
-      const paidPrincipal=Math.min(Number(q.total_ttc||0),Number(q.amount_paid||0));
-      const allocated=allocateInstallmentPayments(plan,paidPrincipal);
+      const allocated=allocateInstallmentPayments(plan,0);
       await client.query('delete from invoice_installments where quote_id=$1 and organization_id=$2',[id,org]);
       for(const row of allocated){
         await client.query('insert into invoice_installments(organization_id,quote_id,installment_number,due_at,amount_due,amount_paid,status) values($1,$2,$3,$4::date,$5,$6,$7)',[org,id,row.number,row.dueAt,row.amount,row.amountPaid,row.status]);
@@ -1999,7 +2081,7 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
   });
   app.get('/invoices/:id/payments',async(r,reply)=>{
     const id=String((r.params as any).id),org=r.auth!.organizationId;
-    const invoice=(await query("select id,number,total_ttc,payment_status,amount_paid,coalesce((select sum(penalty_amount) from invoice_reminders ir where ir.quote_id=quotes.id),0)::numeric total_penalty_amount from quotes where id=$1 and organization_id=$2 and document_type='invoice'",[id,org])).rows[0];
+    const invoice=(await query("select id,number,total_ttc,payment_status,amount_paid,aurion_invoice_amount_due(id) amount_due,coalesce((select sum(penalty_amount) from invoice_reminders ir where ir.quote_id=quotes.id),0)::numeric total_penalty_amount from quotes where id=$1 and organization_id=$2 and document_type='invoice'",[id,org])).rows[0];
     if(!invoice)return reply.code(404).send({error:'NOT_FOUND'});
     const payments=(await query('select id,amount,payment_method,paid_at,reference,note from invoice_payments where quote_id=$1 and organization_id=$2 order by paid_at desc',[id,org])).rows;
     return {invoice,payments};
@@ -2021,17 +2103,17 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     await assertPeriodOpen(org,paidAt);
     try{
       const outcome=await withTransaction(async client=>{
-        const q=(await client.query(`select q.id,q.number,q.total_ttc,q.amount_paid,
+        const q=(await client.query(`select q.id,q.number,q.total_ttc,q.amount_paid,aurion_invoice_amount_due(q.id) amount_due,
             coalesce(q.activity_id,(select a.id from activities a where a.organization_id=q.organization_id and a.active=true order by a.created_at limit 1)) activity_id
           from quotes q where q.id=$1 and q.organization_id=$2 and q.document_type='invoice' for update of q`,[id,org])).rows[0];
         if(!q)return {ok:false as const,status:404,error:'NOT_FOUND',message:'Facture introuvable.'};
         if(!q.activity_id)return {ok:false as const,status:400,error:'INVALID_INPUT',message:'Aucune activité valide n’est associée à cette facture.'};
-        const penaltyRow=(await client.query('select coalesce(sum(penalty_amount),0) total from invoice_reminders where quote_id=$1 and organization_id=$2',[id,org])).rows[0];
         let calculation:ReturnType<typeof calculateInvoicePayment>;
-        try{calculation=calculateInvoicePayment(Number(q.total_ttc||0),Number(penaltyRow?.total||0),Number(q.amount_paid||0),amount)}catch(error:any){
+        const amountDue=Math.max(0,Number(q.amount_due||0));
+        try{calculation=calculateInvoicePayment(amountDue+Number(q.amount_paid||0),0,Number(q.amount_paid||0),amount)}catch(error:any){
           const code=String(error?.message||'INVALID_PAYMENT_AMOUNT');
           const alreadyPaid=code==='INVOICE_ALREADY_PAID';
-          return {ok:false as const,status:alreadyPaid?409:400,error:alreadyPaid?'ALREADY_PAID':code,message:alreadyPaid?'Cette facture est déjà entièrement payée.':code==='PAYMENT_TOO_HIGH'?`Montant restant : ${Math.max(0,Number(q.total_ttc||0)+Number(penaltyRow?.total||0)-Number(q.amount_paid||0)).toFixed(2)} €.`:'Le montant du règlement est invalide.'};
+          return {ok:false as const,status:alreadyPaid?409:400,error:alreadyPaid?'ALREADY_PAID':code,message:alreadyPaid?'Cette facture est déjà soldée.':code==='PAYMENT_TOO_HIGH'?`Montant restant : ${amountDue.toFixed(2)} €.`:'Le montant du règlement est invalide.'};
         }
         await client.query('insert into invoice_payments(id,organization_id,quote_id,amount,payment_method,paid_at,reference,note) values($1::uuid,$2::uuid,$3::uuid,$4::numeric,$5::varchar(20),$6::timestamptz,$7::varchar(160),$8::text)',[paymentId,org,id,calculation.amount,method,paidAt,reference,note]);
         const installments=(await client.query('select id,amount_due,amount_paid from invoice_installments where quote_id=$1 and organization_id=$2 and amount_paid<amount_due order by installment_number for update',[id,org])).rows;
@@ -2133,9 +2215,9 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
   app.patch('/invoices/:id/penalty',async(r,reply)=>{const id=String((r.params as any).id),org=r.auth!.organizationId,b:any=r.body||{};const q=(await query("select reminder_count,payment_status from quotes where id=$1 and organization_id=$2 and document_type='invoice'",[id,org])).rows[0];if(!q)return reply.code(404).send({error:'NOT_FOUND'});if(q.payment_status==='paid')return reply.code(409).send({error:'ALREADY_PAID',message:'Cette facture est déjà réglée.'});if(Number(q.reminder_count||0)!==3)return reply.code(409).send({error:'PENALTY_WINDOW',message:'La majoration se configure après la 3e relance et avant l’envoi de la 4e relance.'});const mode=['fixed','percent'].includes(String(b.mode))?String(b.mode):'none';const value=Math.max(0,Math.round(Number(String(b.value??'').replace(',','.'))*100)/100);if(mode==='none'||value===0){await query("update quotes set late_penalty_mode='none',late_penalty_value=0,updated_at=now() where id=$1 and organization_id=$2",[id,org]);return {mode:'none',value:0}};await query("update quotes set late_penalty_mode=$1,late_penalty_value=$2,updated_at=now() where id=$3 and organization_id=$4",[mode,value,id,org]);return {mode,value};});
   app.post('/invoices/:id/reminders',async(r,reply)=>{
     const id=String((r.params as any).id),org=r.auth!.organizationId,b:any=r.body||{};
-    const q=(await query("select q.*,c.email client_email,c.name client_name,o.name company_name from quotes q left join clients c on c.id=q.client_id join organizations o on o.id=q.organization_id where q.id=$1 and q.organization_id=$2 and q.document_type='invoice'",[id,org])).rows[0];
+    const q=(await query("select q.*,aurion_invoice_amount_due(q.id) amount_due,c.email client_email,c.name client_name,o.name company_name from quotes q left join clients c on c.id=q.client_id join organizations o on o.id=q.organization_id where q.id=$1 and q.organization_id=$2 and q.document_type='invoice'",[id,org])).rows[0];
     if(!q)return reply.code(404).send({error:'NOT_FOUND'});
-    if(q.payment_status==='paid')return reply.code(409).send({error:'ALREADY_PAID',message:'Cette facture est déjà réglée.'});
+    if(Number(q.amount_due||0)<=0.005)return reply.code(409).send({error:'ALREADY_PAID',message:'Cette facture est déjà réglée.'});
     if(!q.client_id||!q.client_email)return reply.code(400).send({error:'CLIENT_EMAIL_MISSING'});
     const current=Number(q.reminder_count||0),next=current+1;
     if(next>1000)return reply.code(409).send({error:'REMINDER_LIMIT',message:'Le nombre maximal de relances (1000) est atteint.'});
@@ -2152,7 +2234,7 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     const d=await renderDocument(org,id,'invoice');const pdf=await readPrivateObject(d.keys.pdf);
     const labels=['','1ère relance','2e relance','3e relance','4e relance'];const label=labels[next]||`${next}e relance`;
     const previousPenalties=Number((await query('select coalesce(sum(penalty_amount),0) total from invoice_reminders where quote_id=$1 and organization_id=$2',[id,org])).rows[0]?.total||0);
-    const reminderAmount=reminderTotal(Number(q.total_ttc||0),previousPenalties,penalty);
+    const reminderAmount=Math.max(0,Number(q.amount_due||0)+penalty);
     // Bloc 13 — lien de paiement dans la relance UNIQUEMENT si l'utilisateur le demande
     // explicitement (includePaymentLink:true) et qu'un lien actif existe ; aucune relance
     // automatique n'est envoyée sans validation utilisateur (cadence inchangée).
@@ -2163,7 +2245,7 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
       const activeLink=(await query("select link_token from payment_links where organization_id=$1 and invoice_id=$2 and status in ('active','partially_paid') order by created_at desc limit 1",[org,id])).rows[0];
       if(activeLink)payLinkLine=`\nRèglement en ligne : ${config.APP_BASE_URL}/payments/webhook/${activeLink.link_token}`;
     }
-    const text=`Bonjour ${q.client_name||''},\n\nVeuillez trouver votre facture ${q.number}, ${label.toLowerCase()}.\nMontant TTC de la relance précédente : ${Number(q.total_ttc||0)+previousPenalties > 0 ? (Number(q.total_ttc||0)+previousPenalties).toFixed(2) : Number(q.total_ttc||0).toFixed(2)} €.${penalty?`\nNouvelle majoration : ${penalty.toFixed(2)} €.\nNouveau total TTC : ${reminderAmount.toFixed(2)} €.`:''}${payLinkLine}\n\nCordialement,\n${q.company_name||'Aurion'}`;
+    const text=`Bonjour ${q.client_name||''},\n\nVeuillez trouver votre facture ${q.number}, ${label.toLowerCase()}.\nReste dû avant cette relance : ${Number(q.amount_due||0).toFixed(2)} €.${penalty?`\nNouvelle majoration : ${penalty.toFixed(2)} €.\nNouveau reste dû : ${reminderAmount.toFixed(2)} €.`:''}${payLinkLine}\n\nCordialement,\n${q.company_name||'Aurion'}`;
     try{await sendOrgMail(org,{to:q.client_email,subject:`Facture ${q.number} · ${label}`,text,attachments:[{filename:`${q.number}-${next}e-relance.pdf`,content:pdf}]});}catch(e:any){return reply.code(502).send({error:'MAIL_FAILED',message:String(e?.message||e)});}
     await query('insert into invoice_reminders(organization_id,quote_id,reminder_number,penalty_amount,created_by) values($1,$2,$3,$4,$5)',[org,id,next,penalty,r.auth!.userId]);
     const intervalDays=Math.min(365,Math.max(0,Number(q.reminder_interval_days??0)));const nextAt=next<3&&intervalDays>0?new Date(Date.now()+intervalDays*86400000):null;
@@ -2445,7 +2527,7 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     const historyMonths=Math.min(120,Math.max(1,Number((r.query as any)?.forecastMonths||6)));
     const accountingYear=new Date().getFullYear();
     const [u,f,r4,historicalResult,warrResult,appointmentsResult,subResult,yearAccounting,freeAccessResult,cashForecast,upcomingAppointmentsResult]=await Promise.all([
-      query(`select count(*)::int n,coalesce(sum(greatest(0,total_ttc-coalesce(amount_paid,0))),0)::numeric total,min(coalesce(due_at,created_at)) first_date from quotes where organization_id=$1 and activity_id=$2 and document_type='invoice' and payment_status<>'paid' and lower(coalesce(status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')`,[org,aid]),
+      query(`select count(*)::int n,coalesce(sum(aurion_invoice_amount_due(id)),0)::numeric total,min(coalesce(due_at,created_at)) first_date from quotes where organization_id=$1 and activity_id=$2 and document_type='invoice' and aurion_invoice_amount_due(id)>0.005 and lower(coalesce(status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')`,[org,aid]),
       query(`select coalesce(sum(total_ht),0)::numeric total from quotes where organization_id=$1 and activity_id=$2 and document_type='quote' and lower(coalesce(status,'')) not in ('canceled','cancelled','annulé','annule','rejected','refused','expired','void','deleted')`,[org,aid]),
       query(`select count(*)::int n,min(coalesce(next_reminder_at,due_at,created_at)) first_date from quotes where organization_id=$1 and activity_id=$2 and document_type='invoice' and payment_status<>'paid' and reminder_count=3 and lower(coalesce(status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')`,[org,aid]),
       query(`
@@ -2625,12 +2707,12 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     // quitte le potentiel et entre dans les entrées prévisionnelles (documentForecastEntries).
     const potentialIn=rows.filter((x:any)=>x.document_type==='quote'&&String(x.status||'').toLowerCase()!=='accepted').reduce((n:any,x:any)=>n+Number(x.total_ttc||0),0);
     const signedIn=cashForecast.quotesTtc;
-    const committedIn=rows.filter((x:any)=>x.document_type==='invoice').reduce((n:any,x:any)=>n+Math.max(0,Math.round((Number(x.total_ttc||0)+Number(x.total_penalty_amount||0)-Number(x.amount_paid||0))*100)/100),0);
+    const committedIn=Number((await query(`select coalesce(sum(aurion_invoice_amount_due(id)),0)::numeric total from quotes where organization_id=$1 and activity_id=$2 and document_type='invoice' and lower(coalesce(status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')`,[org,aid])).rows[0]?.total||0);
     return {forecastEntries:cashForecast.entries,forecastOutputs:forecastOut+expenseToReimburse,forecastNet:cashForecast.entries-forecastOut-expenseToReimburse,expenses:forecastExpenses+expenseToReimburse,savDeduction:savTotal,expenseReports:{count:Number(er.n||0),total:Number(er.total||0),toReimburse:expenseToReimburse},
       potentialIn,signedIn:cashForecast.quotesTtc,committedIn,committedOut:expenseToReimburse,savTotal,
       outputsBreakdown:{directCosts:forecastOut,expenseReports:expenseToReimburse},
       committedNet:Math.round((committedIn-forecastOut-expenseToReimburse)*100)/100,
-      excluded:{canceledQuotes:true,paidInvoices:true,convertedQuotes:true,avoirs:'aucun module d’avoir enregistré dans cette version'},rows};
+      excluded:{canceledQuotes:true,paidInvoices:true,convertedQuotes:true,avoirs:'avoirs émis déduits des montants dus'},rows};
   });
   app.get('/accounting/report.csv',async(r,reply)=>{
     const aid=await ensureActivity(r,activityId(r));if(!aid)return reply.code(400).send({error:'INVALID_INPUT'});

@@ -33,7 +33,9 @@ export const SITE_ACTIVITIES_SEED = [
     description: 'Création de sites vitrines pour TPE et indépendants — 90 € la page.',
     email: 'contact@easyweb-dev.com',
     origin: 'https://easyfixit.netlify.app',
-    urssafRate: 21.2,
+    // Création de sites : prestations BNC non réglementées, taux social 2026.
+    // La CFP (0,20 %) est comptabilisée séparément par le référentiel micro.
+    urssafRate: 25.6,
   },
 ] as const;
 

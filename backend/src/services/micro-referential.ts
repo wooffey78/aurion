@@ -183,7 +183,10 @@ export function splitByCategory(lines: SplitLine[], docCategory: string | null |
   });
   let caHt = 0, unassignedHt = 0;
   for (const line of Array.isArray(lines) ? lines : []) {
-    const amount = Math.max(0, num(line.amountHt));
+    // Les avoirs et remboursements sont des lignes signées : ils diminuent le CA encaissé
+    // de la période au lieu d'être ignorés comme des montants négatifs.
+    const rawAmount = num(line.amountHt);
+    const amount = Number.isFinite(rawAmount) ? rawAmount : 0;
     const cat = CATEGORY_OF(String(line.category || docCategory || 'unassigned'));
     caHt += amount;
     if (cat === 'unassigned') { unassignedHt += amount; }
@@ -343,6 +346,15 @@ async function collectedCategoryAccounting(
          and coalesce(q.paid_at,q.updated_at,q.created_at) >= make_date($3,1,1)
          and coalesce(q.paid_at,q.updated_at,q.created_at) < make_date($3+1,1,1)
          and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')
+       union all
+       select r.id,to_char(r.paid_at,'YYYY-MM-DD'),-r.amount::numeric,
+              cn.id,cn.total_ttc,cn.vat_rate,cn.activity_category
+       from invoice_refunds r join quotes invoice on invoice.id=r.invoice_id and invoice.organization_id=r.organization_id
+       join quotes cn on cn.id=r.credit_note_id and cn.organization_id=r.organization_id
+       where r.organization_id=$1 and ($2::uuid is null or r.activity_id=$2::uuid)
+         and r.paid_at >= make_date($3,1,1) and r.paid_at < make_date($3+1,1,1)
+         and invoice.document_type='invoice' and cn.document_type='credit_note'
+         and lower(coalesce(invoice.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')
      )
      select paid.*,coalesce((select json_agg(json_build_object('amountHt',i.quantity*i.unit_price,'category',i.activity_category) order by i.position)
               from quote_items i where i.quote_id=paid.quote_id),'[]'::json) items
@@ -352,14 +364,15 @@ async function collectedCategoryAccounting(
   const perDate = new Map<string, SplitLine[]>();
   for (const r of rows) {
     const total = Math.max(0, num(r.total_ttc));
-    const amount = Math.max(0, num(r.amount));
-    // Quote-part encaissée : un acompte ne compte que pour sa part réelle du document.
-    const ratio = total > 0 ? Math.min(1, amount / total) : 0;
+    const amount = num(r.amount);
+    // Quote-part encaissée/remboursée : l'acompte ou le remboursement suit les lignes réelles.
+    const ratio = total > 0 ? Math.min(1, Math.abs(amount) / total) : 0;
+    const sign = amount < 0 ? -1 : 1;
     let lines: SplitLine[] = Array.isArray(r.items) && r.items.length
-      ? r.items.map((i: any) => ({ amountHt: Math.max(0, num(i.amountHt)) * ratio, category: i.category ?? null }))
+      ? r.items.map((i: any) => ({ amountHt: Math.max(0, num(i.amountHt)) * ratio * sign, category: i.category ?? null }))
       : [];
     if (!lines.length) {
-      const ht = total > 0 ? amount / (1 + num(r.vat_rate) / 100) : amount;
+      const ht = (total > 0 ? Math.abs(amount) / (1 + num(r.vat_rate) / 100) : Math.abs(amount)) * sign;
       lines = [{ amountHt: ht, category: r.doc_category || null }];
     }
     for (const line of lines) if (!line.category && r.doc_category) line.category = String(r.doc_category);

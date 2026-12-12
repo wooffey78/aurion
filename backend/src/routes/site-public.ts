@@ -9,7 +9,7 @@
 // Aucune réponse publique ne contient le prix d'achat, la marge ou une note interne.
 import type { FastifyInstance } from 'fastify';
 import crypto from 'node:crypto';
-import { adminQuery } from '../db.js';
+import { adminQuery, adminTransaction } from '../db.js';
 import { config } from '../config.js';
 import { normalizeSiteQuote, computeQuoteTotals, SiteQuoteError, SITE_REPAIR_LABELS, VAT_FRANCHISE_NOTICE } from '../services/site-quote.js';
 
@@ -139,41 +139,55 @@ export async function sitePublicRoutes(app: FastifyInstance) {
     const fingerprint = crypto.createHash('sha256')
       .update([input.activity, input.email, input.model, input.repairs.join('|'), new Date().toISOString().slice(0, 10)].join('\n'))
       .digest('hex');
-    const duplicate = (await adminQuery(
-      `select id,status,created_at from site_quote_requests
-       where organization_id=$1 and request_fingerprint=$2 and status in ('pending','approved','sent')
-         and created_at > now() - interval '30 days'
-       order by created_at desc limit 1`,
-      [channel.organization_id, fingerprint],
-    )).rows[0];
-    if (duplicate) {
-      return reply.code(202).send({ ok: true, requestId: duplicate.id, status: duplicate.status, duplicate: true });
+    // L'anti-doublon, la fiche client et la demande forment une seule transaction. Le verrou
+    // sur l'empreinte empêche deux POST concurrents de créer deux fiches/devis identiques.
+    const saved = await adminTransaction(async client => {
+      await client.query('select pg_advisory_xact_lock(hashtext($1))', [`${channel.organization_id}:${fingerprint}`]);
+      const duplicate = (await client.query(
+        `select id,status,created_at from site_quote_requests
+         where organization_id=$1 and request_fingerprint=$2 and status in ('pending','approved','sent')
+           and created_at > now() - interval '30 days'
+         order by created_at desc limit 1`,
+        [channel.organization_id, fingerprint],
+      )).rows[0];
+      if (duplicate) return { duplicate, inserted: null };
+
+      const existingClient = (await client.query(
+        `select id from clients where organization_id=$1 and activity_id=$2 and lower(email)=lower($3)
+         order by created_at asc limit 1 for update`,
+        [channel.organization_id, channel.activity_id, input.email],
+      )).rows[0];
+      let clientId = existingClient?.id ? String(existingClient.id) : null;
+      if (!clientId) {
+        clientId = crypto.randomUUID();
+        await client.query(
+          `insert into clients(id,organization_id,activity_id,name,email,phone,address)
+           values($1,$2,$3,$4,$5,$6,null)`,
+          [clientId, channel.organization_id, channel.activity_id, `${input.firstName} ${input.lastName}`.trim(), input.email, input.phone],
+        );
+      } else {
+        await client.query(`update clients set phone=coalesce(nullif(phone,''),$1),updated_at=now() where id=$2 and organization_id=$3`, [input.phone, clientId, channel.organization_id]);
+      }
+      const inserted = (await client.query(
+        `insert into site_quote_requests(
+           organization_id,activity_id,status,pricing_status,first_name,last_name,email,phone,model,repairs,message,pages,
+           source_origin,request_fingerprint,total_ht_cents,total_vat_cents,total_ttc_cents,client_id
+         ) values($1,$2,'pending',$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17)
+         returning id,status,created_at`,
+        [
+          channel.organization_id, channel.activity_id, pricingStatus,
+          input.firstName, input.lastName, input.email, input.phone, input.model,
+          JSON.stringify(input.repairs), input.message, input.pages,
+          origin || null, fingerprint,
+          totals?.htCents ?? null, totals?.vatCents ?? null, totals?.ttcCents ?? null, clientId,
+        ],
+      )).rows[0];
+      return { duplicate: null, inserted, clientId };
+    });
+    if (saved.duplicate) {
+      return reply.code(202).send({ ok: true, requestId: saved.duplicate.id, status: saved.duplicate.status, duplicate: true });
     }
-
-    const inserted = (await adminQuery(
-      `insert into site_quote_requests(
-         organization_id,activity_id,status,pricing_status,first_name,last_name,email,phone,model,repairs,message,pages,
-         source_origin,request_fingerprint,total_ht_cents,total_vat_cents,total_ttc_cents
-       ) values($1,$2,'pending',$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16)
-       returning id,status,created_at`,
-      [
-        channel.organization_id, channel.activity_id, pricingStatus,
-        input.firstName, input.lastName, input.email, input.phone, input.model,
-        JSON.stringify(input.repairs), input.message, input.pages,
-        origin || null, fingerprint,
-        totals?.htCents ?? null, totals?.vatCents ?? null, totals?.ttcCents ?? null,
-      ],
-    )).rows[0];
-
-    // Fiche client créée dès la réception (exigence : la demande entre dans Aurion avec son
-    // client), puis rattachée à la demande. Le devis reste en attente de validation.
-    const clientId = crypto.randomUUID();
-    await adminQuery(
-      `insert into clients(id,organization_id,activity_id,name,email,phone,address)
-       values($1,$2,$3,$4,$5,$6,null)`,
-      [clientId, channel.organization_id, channel.activity_id, `${input.firstName} ${input.lastName}`.trim(), input.email, input.phone],
-    );
-    await adminQuery('update site_quote_requests set client_id=$2 where id=$1', [inserted.id, clientId]);
+    const inserted = saved.inserted!;
 
     // Réponse minimale : identifiant et statut. Aucun prix, aucun coût, aucune donnée interne.
     return reply.code(202).send({
