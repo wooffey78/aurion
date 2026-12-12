@@ -38,26 +38,21 @@ test('chaque carte est un lot : le devis et la facture du même modèle sont mon
   assert.match(other, /saveDocumentTemplateChoices\(\{quote:style,invoice:style\}\)/);
 });
 
-test('les cartes sont numérotées et le compteur indique le lot affiché et le tour effectué', () => {
-  assert.match(other, /template-index/);
+test('les diapositives sont numérotées avec accès direct à chaque modèle', () => {
   assert.match(other, /String\(i\+1\)\.padStart\(2,'0'\)/);
   assert.match(other, /id="template-current"/);
-  assert.match(other, /id="template-turns"/);
-  assert.match(other, /Tour \$\{Math\.floor\(\(Math\.abs\(angle\)\+start\*STEP\)\/360\)\+1\}/);
+  assert.match(other, /data-carousel-index="\$\{i\}"/);
+  assert.match(other, /aria-pressed="\$\{i===start\}"/);
 });
 
-test('l’anneau reste un vrai carrousel 3D qui tourne au clic et revient à son point de départ', () => {
-  assert.match(other, /const rel=\(\(i\*STEP\+angle\)%360\+360\)%360/);
-  assert.match(other, /angle\+=dir\*STEP/);
-  assert.match(other, /const a=i\*STEP\+angle;/);
-  assert.match(other, /rotateY\(\$\{a\.toFixed\(2\)\}deg\)/);
-  assert.doesNotMatch(other, /ring\.style\.transform=/);
-  assert.match(other, /let diff=Math\.round\(rel\/STEP\);if\(diff>N\/2\)diff-=N/);
-  assert.match(css, /perspective:1600px/);
-  assert.match(css, /\.template-ring\{position:relative;[^}]*transform-style:preserve-3d/);
-  assert.match(css, /\.template-back\{transform:rotateY\(180deg\)/);
+test('le carrousel fonctionne avec les boutons, le clavier et le tactile', () => {
+  assert.match(other, /const move=delta=>\{index=\(index\+delta\+N\)%N;render\(\)\}/);
+  assert.match(other, /event\.key==='ArrowRight'/);
+  assert.match(other, /event\.key==='ArrowLeft'/);
+  assert.match(other, /stage\.addEventListener\('pointerup'/);
+  assert.match(css, /\.template-carousel \.template-slide\[hidden\]\{display:none!important\}/);
+  assert.match(css, /\.template-pagination button\[aria-pressed="true"\]/);
   assert.match(other, /data-start="\$\{start\}"/);
-  assert.match(other, /let angle=-start\*STEP/);
 });
 
 test('la carte de face ouvre l’aperçu des deux PDF et valide le lot', () => {
@@ -65,6 +60,8 @@ test('la carte de face ouvre l’aperçu des deux PDF et valide le lot', () => {
   assert.match(other, /src="\.\/assets\/templates\/quote-\$\{style\}\.pdf"/);
   assert.match(other, /src="\.\/assets\/templates\/invoice-\$\{style\}\.pdf"/);
   assert.match(other, /Utiliser ce lot/);
+  assert.match(other, /data-template-preview="\$\{id\}"/);
+  assert.match(other, /data-template-use="\$\{id\}"/);
   assert.match(css, /\.template-preview-pair\{display:grid;grid-template-columns:1fr 1fr/);
   // Fermetures prévues : croix, bouton Fermer, clic sur le fond, Échap.
   assert.match(other, /if\(ev\.key==='Escape'\)\{back\.remove\(\)/);

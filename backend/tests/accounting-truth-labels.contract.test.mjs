@@ -40,7 +40,8 @@ test('les cotisations estimées des documents utilisent les assiettes figées du
 });
 
 test('l’accueil ne présente pas des encaissements comme un chiffre d’affaires', () => {
-  assert.match(ui, /Encaissements HT du mois/);
+  assert.match(ui, /Encaissé TTC ce mois/);
+  assert.match(ui, /paymentsTtcMonth/);
   assert.doesNotMatch(ui, /CA HT du mois/);
   assert.match(ui, /<small>Encaissements HT<\/small>/);
 });

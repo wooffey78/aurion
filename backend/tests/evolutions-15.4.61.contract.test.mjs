@@ -55,11 +55,11 @@ test('3 — la pièce proposée automatiquement reste modifiable et supprimable'
   assert.doesNotMatch(quote, /const dismissedParts=new Set\(\);/);
 });
 
-test('4 — espacement desktop dans l\'anneau 3D (15.4.63 : écarts réellement visibles)', () => {
-  assert.match(other, /const rz=Math\.max\(150,Math\.min\(600,w\*0\.54\)\);/);
-  assert.match(other, /const rx=Math\.max\(70,Math\.min\(470,/);
-  // V2 — la géométrie de l'anneau est conservée ; seules les faces deviennent des lots.
-  assert.match(other, /const rz=Math\.max\(150,Math\.min\(600,w\*0\.54\)\);/);
+test('4 — carrousel de modèles lisible et utilisable au clavier comme au tactile', () => {
+  assert.match(other, /template-slide-copy/);
+  assert.match(other, /event\.key==='ArrowRight'/);
+  assert.match(other, /stage\.addEventListener\('pointerup'/);
+  assert.match(other, /data-template-preview/);
 });
 
 test('5 — l\'aperçu taille réelle est débloqué : CSP frame-ancestors self + iframe + ouverture en onglet', () => {

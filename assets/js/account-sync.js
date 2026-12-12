@@ -41,7 +41,8 @@
       ]);
       if(!dashboard)return;
       const f=dashboard.forecast||{};
-      set(['#home-month-revenue'],euro(f.monthHt??f.month));
+      set(['#home-month-revenue'],euro(dashboard.paymentsTtcMonth||0));
+      set(['#home-month-revenue-detail'],`Paiements reçus à leur date d’encaissement · remboursements du mois : ${euro(dashboard.refundsTtcMonth||0)}`);
       set(['#home-entries-caption'],`${euro(dashboard.forecastEntries||0)} à venir · TTC, SAV déduits`);
       set(['#home-tickets-caption'],`${Number(dashboard.tickets||0)} ticket(s) non traité(s)`);
       textByLabel('Mois',euro(f.monthHt??f.month));textByLabel('3 mois',euro(f.months3));textByLabel('6 mois',euro(f.months6));textByLabel('Année en cours',euro(f.year));textByLabel('À venir',euro(dashboard.forecastEntries));

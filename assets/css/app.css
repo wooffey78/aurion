@@ -1328,6 +1328,27 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="
 .template-preview-pair figcaption{font-weight:700;font-size:.85rem;color:var(--text)}
 .template-preview-pair iframe{display:block;width:100%;height:min(56vh,540px);border:1px solid var(--line);border-radius:10px;background:#fff}
 @media(max-width:780px){.template-preview-pair{grid-template-columns:1fr}.template-preview-pair iframe{height:min(48vh,420px)}}
+/* Sélecteur de modèles : une vraie diapositive lisible remplace l'anneau 3D difficile à piloter. */
+.template-carousel{display:grid;grid-template-columns:48px minmax(0,1fr) 48px;align-items:center;gap:12px;max-width:100%}
+.template-carousel .template-stage{grid-column:2;grid-row:1;height:auto;min-height:0;display:block;overflow:hidden;padding:clamp(10px,2vw,22px);border:1px solid var(--line);background:linear-gradient(145deg,rgba(201,220,244,.16),rgba(130,178,154,.08));touch-action:pan-y}
+.template-carousel .template-slide{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(220px,.8fr);gap:clamp(16px,3vw,32px);align-items:center;width:100%;min-height:350px;padding:clamp(14px,2.4vw,28px);border:1px solid var(--line);border-radius:18px;background:var(--surface,#fff);box-shadow:0 12px 30px rgba(25,59,104,.10)}
+.template-carousel .template-slide[hidden]{display:none!important}
+.template-carousel .template-pair{display:grid;grid-template-columns:1fr 1fr;gap:10px;min-width:0}
+.template-carousel .template-half{position:relative;display:grid;align-content:start;overflow:hidden;border:1px solid var(--line);border-radius:10px;background:#fff;box-shadow:0 4px 14px rgba(25,59,104,.10)}
+.template-carousel .template-half img{display:block;width:100%;height:clamp(230px,34vw,390px);object-fit:contain;object-position:top;background:#fff}
+.template-carousel .template-half i{padding:7px 10px;border-top:1px solid var(--line);font-size:.78rem;font-style:normal;font-weight:700;color:var(--text);text-align:center}
+.template-slide-copy{display:grid;gap:12px;align-content:center;min-width:0}
+.template-slide-copy h3{margin:0;font-size:clamp(1.35rem,2.4vw,2rem)}
+.template-slide-copy p{margin:0;color:var(--muted)}
+.template-carousel-arrow{grid-row:1;z-index:1;width:44px;height:44px;min-height:44px;border-radius:50%;border:1px solid var(--line);background:var(--surface,#fff);color:var(--text);font-size:1.55rem;line-height:1;display:grid;place-items:center;box-shadow:0 4px 14px rgba(25,59,104,.12)}
+.template-carousel-arrow[data-carousel-dir="-1"]{grid-column:1}
+.template-carousel-arrow[data-carousel-dir="1"]{grid-column:3}
+.template-pagination{grid-column:1/-1;display:flex;flex-wrap:wrap;justify-content:center;gap:6px;padding:8px 0}
+.template-pagination button{min-width:36px;min-height:34px;padding:5px 8px;border:1px solid var(--line);border-radius:9px;background:var(--surface,#fff);color:var(--text);font-size:.75rem}
+.template-pagination button[aria-pressed="true"]{border-color:var(--accent,#2f6d5b);background:rgba(130,178,154,.20);font-weight:800}
+.template-carousel .template-stage:focus-visible,.template-pagination button:focus-visible,.template-carousel-arrow:focus-visible{outline:3px solid rgba(47,109,91,.45);outline-offset:3px}
+@media(max-width:760px){.template-carousel{grid-template-columns:38px minmax(0,1fr) 38px;gap:6px}.template-carousel .template-stage{padding:8px}.template-carousel .template-slide{grid-template-columns:1fr;min-height:0;gap:16px;padding:12px}.template-carousel .template-half img{height:clamp(185px,58vw,290px)}.template-slide-copy{gap:9px}.template-carousel-arrow{width:36px;height:36px;min-height:36px;font-size:1.3rem}.template-pagination{gap:4px}.template-pagination button{min-width:32px;min-height:32px;padding:4px}}
+@media(prefers-reduced-motion:reduce){.template-carousel *{scroll-behavior:auto!important;transition:none!important}}
 .admin-chart{margin:12px 0 18px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:rgba(201,220,244,.02)}
 
 /* ===== V2 — Encarts repliables : même niveau de détail, encombrement réduit ===== */

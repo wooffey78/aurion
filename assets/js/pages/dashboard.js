@@ -50,14 +50,14 @@ const DATASETS={
 const ALL_DATASETS=[...new Set(Object.values(DATASETS).flat())];
 let lastConfigLoadedAt=0;
 async function load(extras=null,viewId=S.view){
-  const safe=(p,d)=>Promise.resolve(p).catch(x=>{if(x?.status===401)throw x;return d});
+  const safe=(p,d,key)=>Promise.resolve(p).then(value=>{if(key)delete S.loadErrors[key];return value}).catch(x=>{if(x?.status===401)throw x;if(key)S.loadErrors[key]={message:x?.message||`Impossible de charger ${key}.`};return d});
   const full=extras===null;
   const wanted=new Set(full?ALL_DATASETS:[...(DATASETS[viewId]||[]),...(extras||[]).filter(k=>k!=='company')]);
   const needConfig=full||extras?.includes('company')||['home','settings','quote','catalog'].includes(viewId)||!S.company||Date.now()-lastConfigLoadedAt>120000;
   if(needConfig){
     const [company,activities]=await Promise.all([
-      safe(api.organization(),S.company||{name:'Entreprise'}),
-      safe(api.activities(),S.activities||[]),
+      safe(api.organization(),S.company||{name:'Entreprise'},'company'),
+      safe(api.activities(),S.activities||[],'activities'),
     ]);
     S.company=company;S.activities=activities;lastConfigLoadedAt=Date.now();
     if((!getActiveActivity()||!activities.some(a=>a.id===getActiveActivity()))&&activities[0])setActiveActivity(activities[0].id);
@@ -94,8 +94,8 @@ async function load(extras=null,viewId=S.view){
   for(const key of wanted){
     if(!fetchers[key])continue;
     jobs.push((async()=>{
-      try{const value=await fetchers[key]();if(key==='dashboardSummary'){S.dashboardCounters=value;lastDashboardSummaryRefreshAt=Date.now();}else S[key]=value;if(key==='suppliers')S.suppliersError=null;}
-      catch(x){if(x?.status===401)throw x;if(x?.status===0){const local=await offlineLocal(key);if(local){S[key]=local;if(key==='suppliers')S.suppliersError=null;return;}}if(key==='suppliers')S.suppliersError=x?.message||'Impossible de charger les fournisseurs. Vérifiez la connexion puis réessayez.';const stateKey=key==='dashboardSummary'?'dashboardCounters':key;if(S[stateKey]===undefined||S[stateKey]===null)S[stateKey]=fallback[key];}
+      try{const value=await fetchers[key]();if(key==='dashboardSummary'){S.dashboardCounters=value;lastDashboardSummaryRefreshAt=Date.now();}else S[key]=value;delete S.loadErrors[key];if(key==='suppliers')S.suppliersError=null;}
+      catch(x){if(x?.status===401)throw x;const message=x?.message||`Impossible de charger ${key==='quotes'?'les devis et factures':key==='dashboardSummary'?'les indicateurs du tableau de bord':key}.`;if(x?.status===0){const local=await offlineLocal(key);if(local!==null){S[key]=local;S.loadErrors[key]={offline:true,message:'Connexion indisponible : les données affichées proviennent de la dernière copie locale.'};if(key==='suppliers')S.suppliersError=null;return;}}S.loadErrors[key]={offline:false,message};if(key==='suppliers')S.suppliersError=message;const stateKey=key==='dashboardSummary'?'dashboardCounters':key;if(S[stateKey]===undefined||S[stateKey]===null)S[stateKey]=fallback[key];}
     })());
   }
   if(full||viewId==='admin'||!S.adminChecked){jobs.push((async()=>{try{S.isPlatformAdmin=!!(await api.adminMe()).admin}catch(x){if(x?.status===401)throw x;S.isPlatformAdmin=false}finally{S.adminChecked=true}})());}
@@ -103,7 +103,18 @@ async function load(extras=null,viewId=S.view){
   // 15.4.50 — modularité métier : les fonctionnalités proposées dépendent du profil actif
   // (un seul appel par chargement, cache de session, repli conservateur hors connexion).
   if(full||!cachedFlags())await loadProfileFeatures(Boolean(full));
-  if(full||needConfig||!S.profile)S.profile=await safe(api.activityProfile(getActiveActivity()),S.profile||{});
+  if(full||needConfig||!S.profile)S.profile=await safe(api.activityProfile(getActiveActivity()),S.profile||{},'profile');
+}
+
+const DATASET_LABELS={clients:'clients',quotes:'devis et factures',appointments:'rendez-vous',devices:'appareils',sav:'SAV',parts:'pièces et tarifs',suppliers:'fournisseurs',interventions:'prestations',supplies:'stocks',warranties:'garanties',policies:'politiques de garantie',accounting:'comptabilité',treasury:'trésorerie',expenseReports:'notes de frais',mail:'messagerie',timeMetrics:'indicateurs de temps',dashboardSummary:'indicateurs du tableau de bord',company:'profil de l’entreprise',activities:'activités',profile:'configuration de l’activité'};
+function viewDataNotice(id){
+  const keys=new Set([...(DATASETS[id]||[]),...(EXTRAS[id]||[])]);
+  if(['home','settings','quote','catalog'].includes(id)){keys.add('company');keys.add('activities');keys.add('profile');}
+  if(id==='home'){keys.delete('quotes');keys.delete('dashboardSummary');}
+  if(id==='invoices')keys.delete('quotes');
+  const issues=[...keys].filter(key=>S.loadErrors?.[key]);
+  if(!issues.length)return '';
+  return `<div class="notice warn-notice view-data-warning" role="status"><b>Certaines données ne sont pas à jour.</b><ul>${issues.map(key=>`<li>${e(DATASET_LABELS[key]||key)} : ${e(S.loadErrors[key].message||'chargement impossible')}${S.loadErrors[key].offline?' · copie locale':''}</li>`).join('')}</ul><button type="button" class="btn secondary small" id="retry-current-data">Réessayer</button></div>`;
 }
 
 function show(id){
@@ -128,7 +139,8 @@ function show(id){
     if(b)navigate(b.dataset.view);
   };
   const view=document.querySelector('#view');
-  view.innerHTML=VIEWS[id].view();
+  view.innerHTML=viewDataNotice(id)+VIEWS[id].view();
+  view.querySelector('#retry-current-data')?.addEventListener('click',()=>refresh(id,{navigation:true}).catch(x=>toast(x?.message||'Réessai impossible.','error')));
   // Une erreur d'initialisation d'un écran ne doit jamais empêcher la navigation suivante :
   // la coquille et le menu restent utilisables, l'incident est signalé sans bloquer la vue.
   try{VIEWS[id].bind?.()}catch(error){toast(error?.message||'Certaines actions de cet écran n’ont pas pu être initialisées.','error')}
@@ -343,16 +355,21 @@ export async function renderDashboard(){
     if(metricsRefreshInProgress)return;
     metricsRefreshInProgress=true;
     const viewAtStart=S.view;
+    let summaryRefreshAttempted=false;
     try{
       if(viewAtStart==='home'&&Date.now()-lastDashboardSummaryRefreshAt>=30000){
-        S.dashboardCounters=await api.dashboardSummary(S.forecastMonths||6);
+        summaryRefreshAttempted=true;
+        S.dashboardCounters=await api.dashboardSummary(S.forecastMonths||6);delete S.loadErrors.dashboardSummary;
+        summaryRefreshAttempted=false;
+        const summaryNotice=document.querySelector('#home-summary-error');if(summaryNotice)summaryNotice.innerHTML='';
         lastDashboardSummaryRefreshAt=Date.now();
       }
       if(viewAtStart==='home'&&S.view==='home'){
         // 15.4.56 — chaque encart d'accueil est mis à jour par son identifiant : plus aucune
         // dépendance au nombre exact de cartes d'action (le compteur restait figé si la grille
         // changeait) ni aux libellés trouvés par balayage.
-        const homeRevenue=document.querySelector('#home-month-revenue');if(homeRevenue)homeRevenue.textContent=money(S.dashboardCounters?.forecast?.monthHt||0);
+        const homeRevenue=document.querySelector('#home-month-revenue');if(homeRevenue)homeRevenue.textContent=S.loadErrors?.dashboardSummary?'—':money(S.dashboardCounters?.paymentsTtcMonth||0);
+        const homeRevenueDetail=document.querySelector('#home-month-revenue-detail');if(homeRevenueDetail)homeRevenueDetail.textContent=`Paiements reçus à leur date d’encaissement · remboursements du mois : ${money(S.dashboardCounters?.refundsTtcMonth||0)}`;
         const homeRdv=document.querySelector('#home-rdv');if(homeRdv)homeRdv.textContent=String(Number(S.dashboardCounters?.upcomingAppointments??0));
         const ticketCaption=document.querySelector('#home-tickets-caption');if(ticketCaption)ticketCaption.textContent=`${Number(S.dashboardCounters?.tickets||0)} ticket(s) non traité(s)`;
         // 15.4.67 — les encarts « Clients », « Devis en cours » et « Entrées prévues » sont
@@ -382,7 +399,7 @@ export async function renderDashboard(){
           if(!editing&&!modalOpen&&!recentInteraction){show(viewAtStart);lastRenderedFinancialSnapshot=financialSnapshot()}
         }
       }
-    }catch{}finally{metricsRefreshInProgress=false;}
+    }catch(x){if(summaryRefreshAttempted&&viewAtStart==='home'&&x?.status!==401){S.loadErrors.dashboardSummary={offline:x?.status===0,message:x?.message||'Impossible d’actualiser les indicateurs.'};const homeRevenue=document.querySelector('#home-month-revenue');if(homeRevenue)homeRevenue.textContent='—';const notice=document.querySelector('#home-summary-error');if(notice){notice.innerHTML=`<div class="notice warn-notice" role="status"><b>Indicateurs temporairement indisponibles.</b><p>${e(x?.message||'Impossible d’actualiser les indicateurs.')}</p><button type="button" class="btn secondary small" id="retry-dashboard-summary">Réessayer</button></div>`;notice.querySelector('#retry-dashboard-summary')?.addEventListener('click',()=>hooks.refresh('home',{navigation:true}));}}}finally{metricsRefreshInProgress=false;}
   },5000);
 }
 
