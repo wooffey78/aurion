@@ -30,7 +30,12 @@ export default fp(async app=>{
     reply.header("Permissions-Policy","camera=(), microphone=(), geolocation=(), payment=()");
     if(prod)reply.header("Strict-Transport-Security","max-age=31536000; includeSubDomains");
   });
-  await app.register(cors,{origin:config.CORS_ORIGIN.split(",").map(v=>v.trim()).filter(Boolean),credentials:true});
+  // Le site public (Netlify) appelle /api/public/site/quote-requests en cross-origin : ses
+  // origines déclarées (AURION_SITE_ORIGINS) sont ajoutées à la liste CORS, sans ouvrir
+  // l'API authentifiée à d'autres domaines.
+  const corsOrigins=[...config.CORS_ORIGIN.split(","),...config.AURION_SITE_ORIGINS.split(",")]
+    .map(v=>v.trim()).filter(Boolean);
+  await app.register(cors,{origin:[...new Set(corsOrigins)],credentials:true});
   await app.register(rateLimit,{global:true,max:config.RATE_LIMIT_MAX,timeWindow:"1 minute"});
   await app.register(sensible);
 });

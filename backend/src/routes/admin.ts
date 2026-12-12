@@ -1,9 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { listAccountDeletionRequests, processAccountDeletion, rejectAccountDeletion } from '../services/account-deletion.js';
 import crypto from 'node:crypto';
-import { adminQuery as query, logAdminAccess } from '../db.js';
+import { adminQuery as query, logAdminAccess, withTenant } from '../db.js';
 import { config } from '../config.js';
 import { isAdmin, status as setTicketStatus, STATUS_LABELS } from './support.js';
+import { bootstrapBusinessProfile } from '../services/business-profile.js';
+import { computeQuoteTotals, nextDocumentNumber } from '../services/site-quote.js';
+import { quotePdf } from '../services/pdf.js';
+import { sendPlatformMail } from '../services/platform-mailer.js';
 
 function publicBaseUrl(request:any){
   if(config.APP_BASE_URL) return config.APP_BASE_URL.replace(/\/$/,'');
@@ -314,6 +318,230 @@ export async function adminRoutes(app:FastifyInstance){
     const webhookSecret=String(b.webhookSecret||'').slice(0,512)||String(existing?.webhook_secret||'');
     await query(`insert into platform_tiime_config(api_identifier,api_secret,api_url,oauth_url,redirect_uri,scopes,webhook_secret,environment) values($1,$2,$3,$4,$5,$6,$7,$8)`,[apiIdentifier,apiSecret,apiUrl,oauthUrl,redirectUri,scopes,webhookSecret,environment]);
     return tiimePublic(await tiimeRow());
+  });
+
+  // --------------------------------------------------------------- deux activités / profil d'entreprise
+  // Initialisation idempotente : EasyFixit + EasyWeb-Dev, franchise 293 B, encaissement,
+  // garanties et catalogue public. Aucun prix de réparation n'est inventé.
+  app.get('/admin/organizations', async () => ({
+    organizations: (await query('select id,name,siret,city,revenue_basis,created_at from organizations order by created_at limit 200')).rows,
+  }));
+  app.post('/admin/business/bootstrap', async (request, reply) => {
+    const organizationId = String((request.body as any)?.organizationId || '').trim();
+    if (!/^[0-9a-f-]{36}$/i.test(organizationId)) return reply.code(400).send({ error: 'INVALID_INPUT', message: 'organizationId est obligatoire.' });
+    try {
+      return await bootstrapBusinessProfile(organizationId, request.auth!.userId);
+    } catch (error: any) {
+      if (error?.statusCode === 404) return reply.code(404).send({ error: 'ORGANIZATION_NOT_FOUND' });
+      throw error;
+    }
+  });
+
+  // --------------------------------------------------------------- demandes de devis du site
+  const requestView = (row: any) => ({
+    id: row.id, status: row.status, pricingStatus: row.pricing_status, activity: row.activity_code,
+    activityName: row.activity_name, firstName: row.first_name, lastName: row.last_name,
+    email: row.email, phone: row.phone, model: row.model, repairs: row.repairs, message: row.message,
+    pages: row.pages, totalHtCents: row.total_ht_cents, totalVatCents: row.total_vat_cents,
+    totalTtcCents: row.total_ttc_cents, purchaseCostCents: row.purchase_cost_cents,
+    quoteId: row.quote_id, quoteNumber: row.quote_number, clientId: row.client_id,
+    sentAt: row.sent_at, lastError: row.last_error, createdAt: row.created_at,
+  });
+  app.get('/admin/site/quote-requests', async request => {
+    const status = String((request.query as any)?.status || '').trim();
+    const rows = (await query(
+      `select r.*,a.name activity_name,a.code activity_code,c.name client_name,q.number quote_number
+       from site_quote_requests r
+       join activities a on a.id=r.activity_id
+       left join clients c on c.id=r.client_id
+       left join quotes q on q.id=r.quote_id
+       where ($1='' or r.status=$1)
+       order by r.created_at desc limit 200`, [status],
+    )).rows;
+    return { requests: rows.map(requestView) };
+  });
+
+  const warrantyFor = (repairs: string[]) => {
+    const has = (label: string) => repairs.some(r => r.toLowerCase().includes(label.toLowerCase()));
+    const parts: string[] = [];
+    if (has('écran') || has('ecran')) parts.push('écran 6 mois');
+    if (has('batterie')) parts.push('batterie 3 mois');
+    if (has('façade') || has('facade') || has('connecteur') || has('caméra') || has('camera')) parts.push('autres pièces 3 mois');
+    return parts.length ? `Garantie atelier : ${parts.join(', ')}.` : 'Garantie selon la réparation réalisée.';
+  };
+
+  app.post('/admin/site/quote-requests/:id/approve', async (request, reply) => {
+    const id = String((request.params as any).id || '');
+    if (!/^[0-9a-f-]{36}$/i.test(id)) return reply.code(400).send({ error: 'INVALID_INPUT' });
+    const row = (await query('select * from site_quote_requests where id=$1', [id])).rows[0];
+    if (!row) return reply.code(404).send({ error: 'NOT_FOUND' });
+    if (!['pending', 'approved'].includes(String(row.status))) return reply.code(409).send({ error: 'ALREADY_PROCESSED', status: row.status });
+    const activity = (await query('select id,name,vat_rate,urssaf_rate,cgv_text from activities where id=$1 and organization_id=$2', [row.activity_id, row.organization_id])).rows[0];
+    if (!activity) return reply.code(409).send({ error: 'ACTIVITY_MISSING' });
+
+    const body: any = request.body || {};
+    const repairs: string[] = Array.isArray(row.repairs) ? row.repairs.map((r: any) => String(r)) : [];
+    const catalog = (await query(
+      `select label,public_price_ttc_cents from site_catalog_items
+       where organization_id=$1 and activity_id=$2 and kind='repair' and active=true`,
+      [row.organization_id, row.activity_id],
+    )).rows;
+    const priceByLabel = new Map<string, number | null>();
+    for (const item of catalog) priceByLabel.set(String(item.label).trim().toLowerCase(), item.public_price_ttc_cents === null ? null : Number(item.public_price_ttc_cents));
+
+    const lines: Array<{ label: string; quantity: number; unitPriceHtCents: number }> = [];
+    const missing: string[] = [];
+    if (Array.isArray(body.lines) && body.lines.length) {
+      for (const raw of body.lines) {
+        const label = String(raw?.label || '').trim().slice(0, 240);
+        const unit = Number(raw?.unitPriceHtCents);
+        const quantity = raw?.quantity === undefined ? 1 : Number(raw.quantity);
+        if (!label || !Number.isInteger(unit) || unit < 0 || !Number.isFinite(quantity) || quantity <= 0) {
+          return reply.code(400).send({ error: 'INVALID_LINE', message: 'Chaque ligne exige un libellé, une quantité positive et un prix HT en centimes entiers.' });
+        }
+        lines.push({ label, quantity, unitPriceHtCents: unit });
+      }
+    } else if (String(row.activity_code || '') === 'easyweb' || repairs.some(r => /page|site/i.test(r))) {
+      const pages = Math.max(1, Number(row.pages || 1));
+      const unit = priceByLabel.get('page de site vitrine') ?? priceByLabel.get('page') ?? null;
+      if (unit === null) missing.push('page de site vitrine');
+      else lines.push({ label: 'Page de site vitrine', quantity: pages, unitPriceHtCents: unit });
+    } else {
+      for (const repair of repairs) {
+        const price = priceByLabel.get(repair.trim().toLowerCase());
+        if (price === null || price === undefined) missing.push(repair);
+        else lines.push({ label: repair, quantity: 1, unitPriceHtCents: price });
+      }
+    }
+    if (missing.length) {
+      return reply.code(400).send({
+        error: 'PRICE_REQUIRED',
+        message: 'Aucun prix public n’est défini pour ces lignes. Saisissez le prix validé avant l’envoi : Aurion n’invente jamais un tarif.',
+        missing,
+      });
+    }
+
+    const vatRateBps = body.vatRateBps === undefined ? Math.round(Number(activity.vat_rate || 0) * 100) : Number(body.vatRateBps);
+    let totals;
+    try { totals = computeQuoteTotals(lines, vatRateBps); }
+    catch (error: any) { return reply.code(400).send({ error: 'INVALID_TOTALS', message: String(error?.message || error) }); }
+    const purchaseCostCents = body.purchaseCostCents === undefined || body.purchaseCostCents === null
+      ? null : Number(body.purchaseCostCents);
+    if (purchaseCostCents !== null && (!Number.isInteger(purchaseCostCents) || purchaseCostCents < 0)) {
+      return reply.code(400).send({ error: 'INVALID_PURCHASE_COST' });
+    }
+
+    let clientId = row.client_id ? String(row.client_id) : null;
+    if (!clientId) {
+      clientId = crypto.randomUUID();
+      await query(
+        `insert into clients(id,organization_id,activity_id,name,email,phone,address)
+         values($1,$2,$3,$4,$5,$6,null)`,
+        [clientId, row.organization_id, row.activity_id, `${row.first_name} ${row.last_name}`.trim(), row.email, row.phone || null],
+      );
+    }
+
+    const quoteId = crypto.randomUUID();
+    const number = await nextDocumentNumber({ query: (sql, values) => query(sql, values as any[]) }, String(row.organization_id), 'DEV');
+    const intervention = `${row.model ? row.model + ' — ' : ''}${repairs.join(', ') || 'Prestation'}`.slice(0, 240);
+    const warrantyText = String(body.warrantyText || warrantyFor(repairs)).slice(0, 500);
+    const dueAt = new Date(Date.now() + 30 * 86400000);
+    const snapshot = {
+      version: 2, source: 'site-quote-request', requestId: id,
+      vatRatePercent: vatRateBps / 100, vatNotice: vatRateBps === 0 ? 'TVA non applicable, article 293 B du CGI' : null,
+      lines, totals, purchaseCostCents, approvedBy: request.auth!.userId,
+    };
+    await query(
+      `insert into quotes(
+         id,organization_id,activity_id,client_id,number,document_type,status,intervention,product,
+         part_cost,shipping_cost,labor_cost,margin,vat_rate,urssaf_rate,total_ht,total_tva,total_ttc,
+         payment_status,warranty_text,cgv_snapshot,client_name_snapshot,client_email_snapshot,client_phone_snapshot,
+         due_at,calculation_snapshot,calculation_version
+       ) values($1,$2,$3,$4,$5,'quote','draft',$6,$7,$8,0,0,0,$9,$10,$11,$12,$13,'unpaid',$14,$15,$16,$17,$18,$19,$20,2)`,
+      [
+        quoteId, row.organization_id, row.activity_id, clientId, number, intervention, repairs.join(', ').slice(0, 240),
+        purchaseCostCents === null ? 0 : purchaseCostCents / 100, vatRateBps / 100, Number(activity.urssaf_rate || 0),
+        totals.htCents / 100, totals.vatCents / 100, totals.ttcCents / 100,
+        warrantyText, activity.cgv_text || null, `${row.first_name} ${row.last_name}`.trim(), row.email, row.phone || null,
+        dueAt, JSON.stringify(snapshot),
+      ],
+    );
+    let position = 0;
+    for (const line of lines) {
+      await query(
+        `insert into quote_items(quote_id,position,label,quantity,unit_cost,unit_price,sale_coefficient_percent,kind)
+         values($1,$2,$3,$4,0,$5,0,'service')`,
+        [quoteId, position++, line.label, line.quantity, line.unitPriceHtCents / 100],
+      );
+    }
+    await query(
+      `update site_quote_requests set status='approved',client_id=$2,quote_id=$3,
+         total_ht_cents=$4,total_vat_cents=$5,total_ttc_cents=$6,purchase_cost_cents=$7,
+         approved_at=now(),approved_by=$8,updated_at=now()
+       where id=$1`,
+      [id, clientId, quoteId, totals.htCents, totals.vatCents, totals.ttcCents, purchaseCostCents, request.auth!.userId],
+    );
+
+    let emailSent = false, emailError: string | null = null;
+    if (body.sendEmail !== false) {
+      try {
+        const pdf = await withTenant(String(row.organization_id), () => quotePdf(String(row.organization_id), quoteId));
+        const amount = (totals.ttcCents / 100).toFixed(2).replace('.', ',');
+        const text = `Bonjour ${row.first_name},\n\nVotre devis ${number} est joint à ce message.\n\n` +
+          `${row.model ? 'Modèle : ' + row.model + '\n' : ''}Réparation : ${repairs.join(', ') || intervention}\n` +
+          `Montant TTC : ${amount} €\nTVA non applicable, article 293 B du CGI.\n\n` +
+          `Atelier uniquement : 5 rue Jacques Prévert, 85300 Challans.\n` +
+          `Téléphone : 07 81 51 33 21.\n${warrantyText}\n\n` +
+          `Devis valable 30 jours.\n\n` +
+          (String(row.activity_code) === 'easyweb' ? 'EasyWeb-Dev' : 'EasyFixit');
+        await sendPlatformMail(request.auth!.userId, {
+          to: row.email,
+          subject: `Votre devis ${number} — ${String(row.activity_code) === 'easyweb' ? 'EasyWeb-Dev' : 'EasyFixit'}`,
+          text,
+          attachments: [{ filename: `devis-${number}.pdf`, content: pdf.buffer }],
+        });
+        await query("update site_quote_requests set status='sent',sent_at=now(),last_error=null,updated_at=now() where id=$1", [id]);
+        emailSent = true;
+      } catch (error: any) {
+        emailError = String(error?.code || error?.message || 'MAIL_DELIVERY_FAILED').replace(/[^A-Z0-9_:-]/gi, '_').slice(0, 200);
+        await query('update site_quote_requests set last_error=$2,updated_at=now() where id=$1', [id, emailError]);
+      }
+    }
+    return reply.code(201).send({ ok: true, quoteId, quoteNumber: number, totals, emailSent, emailError });
+  });
+
+  app.post('/admin/site/quote-requests/:id/reject', async (request, reply) => {
+    const id = String((request.params as any).id || '');
+    if (!/^[0-9a-f-]{36}$/i.test(id)) return reply.code(400).send({ error: 'INVALID_INPUT' });
+    const reason = String((request.body as any)?.reason || '').trim().slice(0, 500);
+    if (reason.length < 3) return reply.code(400).send({ error: 'INVALID_INPUT', message: 'Un motif de refus est requis.' });
+    const updated = await query("update site_quote_requests set status='rejected',rejection_reason=$2,updated_at=now() where id=$1 and status='pending' returning id", [id, reason]);
+    if (!updated.rowCount) return reply.code(409).send({ error: 'NOT_PENDING' });
+    return { ok: true };
+  });
+
+  app.post('/admin/site/quote-requests/:id/resend', async (request, reply) => {
+    const id = String((request.params as any).id || '');
+    if (!/^[0-9a-f-]{36}$/i.test(id)) return reply.code(400).send({ error: 'INVALID_INPUT' });
+    const row = (await query('select * from site_quote_requests where id=$1', [id])).rows[0];
+    if (!row?.quote_id) return reply.code(409).send({ error: 'NO_QUOTE', message: 'Aucun devis n’est encore associé à cette demande.' });
+    const quote = (await query('select number from quotes where id=$1 and organization_id=$2', [row.quote_id, row.organization_id])).rows[0];
+    if (!quote) return reply.code(404).send({ error: 'NOT_FOUND' });
+    try {
+      const pdf = await withTenant(String(row.organization_id), () => quotePdf(String(row.organization_id), String(row.quote_id)));
+      await sendPlatformMail(request.auth!.userId, {
+        to: row.email,
+        subject: `Votre devis ${quote.number}`,
+        text: `Bonjour ${row.first_name},\n\nVotre devis ${quote.number} est à nouveau joint à ce message.\n\nAtelier uniquement : 5 rue Jacques Prévert, 85300 Challans.\nTéléphone : 07 81 51 33 21.\n\nAurion`,
+        attachments: [{ filename: `devis-${quote.number}.pdf`, content: pdf.buffer }],
+      });
+      await query("update site_quote_requests set status='sent',sent_at=now(),last_error=null,updated_at=now() where id=$1", [id]);
+      return { ok: true, emailSent: true };
+    } catch (error: any) {
+      const code = String(error?.code || error?.message || 'MAIL_DELIVERY_FAILED').replace(/[^A-Z0-9_:-]/gi, '_').slice(0, 200);
+      await query('update site_quote_requests set last_error=$2,updated_at=now() where id=$1', [id, code]);
+      return reply.code(502).send({ error: 'MAIL_DELIVERY_FAILED', code });
+    }
   });
 }
 

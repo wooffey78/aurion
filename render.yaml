@@ -73,6 +73,9 @@ services:
         # la démonstration tourne ici. À remplacer par le domaine OVH canonique à la bascule
         # (docs/MIGRATION-RENDER-OVH.md) ; jamais utilisée comme configuration finale de production.
         value: https://aurion-2hye.onrender.com
+      # PostgreSQL EXTERNE (Neon gratuit durable recommandé). La base PostgreSQL gratuite
+      # créée depuis le tableau de bord Render expire après 30 jours : ne pas l'utiliser
+      # pour la production. Voir docs/INFRA-POSTGRES-DURABLE.md.
       - key: DATABASE_URL
         sync: false
       - key: AURION_MIGRATION_DATABASE_URL
@@ -130,6 +133,15 @@ services:
       - key: GOOGLE_TOKEN_ENCRYPTION_KEY
         sync: false
       - key: AURION_SUPPORT_EMAIL
+        sync: false
+      # Administration exclusive : une seule adresse autorisée (le code ajoute toujours
+      # wooffey78mlj85@gmail.com même si la variable est vide).
+      - key: AURION_ADMIN_EMAILS
+        value: wooffey78mlj85@gmail.com
+      # Site public Netlify : origines CORS des demandes de devis et rattachement facultatif.
+      - key: AURION_SITE_ORIGINS
+        value: https://easyfixit.netlify.app
+      - key: AURION_SITE_ORGANIZATION_ID
         sync: false
       - key: STRIPE_SECRET_KEY
         sync: false

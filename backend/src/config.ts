@@ -23,6 +23,13 @@ const schema=z.object({
  GOOGLE_DRIVE_REDIRECT_URI:z.string().default(''), AURION_CLOUD_QUOTA_THRESHOLDS:z.string().regex(/^\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*$/).default('80,90,95,100'),
  MAIL_FROM_NAME:z.string().default('Aurion'), AURION_ENCRYPTION_KEY:z.string().default(''), AURION_ENCRYPTION_KEY_VERSION:z.string().trim().min(1).default('k1'), AURION_ENCRYPTION_KEY_PREVIOUS:z.string().default(''), AURION_ENCRYPTION_KEY_PREVIOUS_VERSION:z.string().default(''), AURION_ENCRYPTION_LEGACY_JWT_KEY:z.enum(['true','false']).default('false').transform(v=>v==='true'), APP_BASE_URL:z.string().default(''), PLATFORM_SMTP_HOST:z.string().default(''), PLATFORM_SMTP_PORT:z.coerce.number().int().default(465), PLATFORM_SMTP_SECURITY:z.enum(['ssl','starttls','none']).default('ssl'), PLATFORM_SMTP_USER:z.string().default(''), PLATFORM_SMTP_PASS:z.string().default(''), PLATFORM_SMTP_FROM:z.string().default(''), RATE_LIMIT_MAX:z.coerce.number().int().min(60).default(1500), LOG_LEVEL:z.enum(['fatal','error','warn','info','debug','trace']).default('info'), BILLING_VAT_RATE_BPS:z.coerce.number().int().min(0).max(100000).default(0), STRIPE_SECRET_KEY:z.string().default(''), STRIPE_WEBHOOK_SECRET:z.string().default(''), BANK_TRANSFER_IBAN:z.string().default(''), BANK_TRANSFER_BIC:z.string().default(''), BANK_TRANSFER_HOLDER:z.string().default('Aurion'),
  REMINDER_WORKER_INTERVAL_MS:z.coerce.number().int().min(10000).default(60000), AURION_SUPPORT_EMAIL:z.string().email().default('support@example.invalid'),
+ // Administration exclusive : l'adresse de référence est toujours autorisée ; la variable
+ // ne peut qu'ajouter un compte explicitement décidé, jamais retirer celui-ci.
+ AURION_ADMIN_EMAILS:z.string().default('wooffey78mlj85@gmail.com'),
+ // Site public (Netlify) : origines autorisées pour les demandes de devis et organisation
+ // de rattachement facultative (sinon le canal actif de site_channels fait foi).
+ AURION_SITE_ORIGINS:z.string().default('https://easyfixit.netlify.app'),
+ AURION_SITE_ORGANIZATION_ID:z.string().uuid().or(z.literal('')).default(''),
  // 15.4.51 — supervision des lettres mortes (PROMPT A4) : adresse d'exploitation recevant le
  // résumé quotidien des événements en échec définitif ; vide = alerte désactivée.
  // AURION_BACKUP_LOG_PATH : journal de sauvegarde (backup-nightly) exposé dans /health (A6).
@@ -71,6 +78,7 @@ if(parsed.NODE_ENV==='production'){
   if(!process.env.GOOGLE_TOKEN_ENCRYPTION_KEY?.trim() || parsed.GOOGLE_TOKEN_ENCRYPTION_KEY.trim().length<32)throw new Error('GOOGLE_TOKEN_ENCRYPTION_KEY doit être défini avec au moins 32 caractères lorsque Google est activé en production.');
  }
  if(!process.env.AURION_SUPPORT_EMAIL?.trim())throw new Error('AURION_SUPPORT_EMAIL doit être défini en production.');
+ if(!parsed.AURION_ADMIN_EMAILS.split(',').map(v=>v.trim()).filter(Boolean).length)throw new Error('AURION_ADMIN_EMAILS doit contenir au moins l’adresse administrateur de référence.');
  if(parsed.AURION_PA_PROVIDER){
   if(parsed.AURION_PA_WEBHOOK_SECRET.trim().length<32)throw new Error('AURION_PA_WEBHOOK_SECRET doit être défini avec au moins 32 caractères lorsque AURION_PA_PROVIDER est configuré en production.');
   if(parsed.AURION_PA_MAX_FILE_BYTES<1024)throw new Error('AURION_PA_MAX_FILE_BYTES invalide.');

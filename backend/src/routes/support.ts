@@ -46,21 +46,39 @@ export async function insertPlatformAdmin(
 }
 
 type QueryRunner={query:(q:string,v?:any[])=>Promise<any>};
+
+/**
+ * Liste d'autorisation des administrateurs. Un seul compte est prévu :
+ * wooffey78mlj85@gmail.com. La variable AURION_ADMIN_EMAILS permet de la compléter
+ * explicitement, mais elle ne peut jamais retirer l'adresse de référence.
+ */
+export function adminAllowlist(configured:string=config.AURION_ADMIN_EMAILS){
+ const fixed='wooffey78mlj85@gmail.com';
+ const values=String(configured||'').split(',').map(value=>value.trim().toLowerCase()).filter(Boolean);
+ if(!values.includes(fixed))values.unshift(fixed);
+ return [...new Set(values)];
+}
+
 export async function isAdmin(
  userId:string,
  runner:QueryRunner={query},
  allowed:()=>boolean=adminBootstrapAllowed,
+ emails:string[]=adminAllowlist(),
 ){
- const direct=await runner.query("select 1 from users u left join platform_admins pa on pa.user_id=u.id where u.id=$1 and (pa.user_id is not null )",[userId]);
+ // Le rôle « platform_admins » NE SUFFIT PLUS : l'adresse du compte doit figurer dans
+ // la liste d'autorisation. Un rôle accordé par erreur ne donne donc aucun accès.
+ const direct=await runner.query("select 1 from users u join platform_admins pa on pa.user_id=u.id where u.id=$1 and lower(u.email)=any($2::text[])",[userId,emails]);
  if(direct.rowCount)return true;
  // Amorçage local uniquement (voir adminBootstrapAllowed) : tant qu'AUCUN administrateur
  // plateforme n'existe et que l'instance ne contient qu'une seule entreprise, son propriétaire
- // devient administrateur. Une instance déployée n'est jamais concernée.
+ // devient administrateur — uniquement si son adresse est autorisée. Une instance déployée
+ // n'est jamais concernée.
  if(!allowed())return false;
  const bootstrap=await runner.query(`select 1 from organization_members om
-   where om.user_id=$1 and om.role='owner'
+   join users u on u.id=om.user_id
+   where om.user_id=$1 and om.role='owner' and lower(u.email)=any($2::text[])
      and not exists(select 1 from platform_admins)
-     and (select count(*) from organizations)=1`,[userId]);
+     and (select count(*) from organizations)=1`,[userId,emails]);
  if(!bootstrap.rowCount)return false;
  return insertPlatformAdmin(runner,userId,message=>console.warn(`[AURION] ${message}`));
 }

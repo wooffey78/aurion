@@ -21,6 +21,8 @@ import { settingsRoutes } from "./routes/settings.js";
 import { calcEngineRoutes } from "./routes/calc-engine.js";
 import { supportRoutes } from "./routes/support.js";
 import { adminRoutes } from "./routes/admin.js";
+import { sitePublicRoutes } from "./routes/site-public.js";
+import { isAdmin } from "./routes/support.js";
 import { dashboardJournalRoutes } from "./routes/dashboard-journal.js";
 import { clientAddressRoutes } from "./routes/client-addresses.js";
 import { dataImportRoutes } from "./routes/data-import.js";
@@ -131,6 +133,9 @@ export async function buildApp() {
 
   await app.register(healthRoutes);
   await app.register(authRoutes);
+  // Site public : les deux formes d'URL acceptées par le site Netlify (/public/... et /api/public/...).
+  await app.register(sitePublicRoutes);
+  await app.register(sitePublicRoutes, { prefix: "/api" });
   await app.register(organizationRoutes);
   await app.register(moduleRoutes);
   await app.register(documentsRoutes);
@@ -147,8 +152,8 @@ export async function buildApp() {
   // Bloc 24 — métriques internes (réservées à l'administration) : latence via journaux pino
   // (reqId + responseTime), taux 5xx, taille du pool PostgreSQL. Aucune donnée personnelle.
   app.get("/internal/metrics", { preHandler: app.requireAuth }, async (request, reply) => {
-    const admin = await query("select 1 from platform_admins pa where pa.user_id=$1", [request.auth!.userId]);
-    if (!admin.rowCount) return reply.code(403).send({ error: "FORBIDDEN" });
+    // Même garde que la console : rôle ET adresse autorisée (administration exclusive).
+    if (!(await isAdmin(request.auth!.userId))) return reply.code(403).send({ error: "FORBIDDEN" });
     const pool = db as unknown as { totalCount?: number; idleCount?: number; waitingCount?: number };
     return metricsSnapshot({ total: pool.totalCount ?? null, idle: pool.idleCount ?? null, waiting: pool.waitingCount ?? null });
   });

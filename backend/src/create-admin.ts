@@ -3,6 +3,7 @@ import readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
 import { db, query } from './db.js';
 import { hashPassword } from './services/passwords.js';
+import { adminAllowlist } from './routes/support.js';
 
 const rl=readline.createInterface({input,output});
 try{
@@ -10,6 +11,8 @@ try{
  if(!email)throw new Error('Adresse e-mail administrateur obligatoire en argument.');
  const password=process.argv[3]||await rl.question('Mot de passe (12+ caractères) : ');
  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)||password.length<12)throw new Error('E-mail ou mot de passe invalide.');
+ // Administration exclusive : aucun autre compte ne peut être créé ou promu.
+ if(!adminAllowlist().includes(email))throw new Error(`Adresse non autorisée : seuls ${adminAllowlist().join(', ')} peuvent être administrateurs.`);
  const existing=(await query('select id from users where lower(email)=lower($1)',[email])).rows[0];
  if(existing){
    await query('insert into platform_admins(user_id) values($1) on conflict do nothing',[existing.id]);

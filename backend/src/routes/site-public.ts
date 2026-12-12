@@ -1,0 +1,186 @@
+// Site public (Netlify) → Aurion. Plugin SANS authentification : l'autorisation est portée
+// par le canal public actif, l'origine déclarée et le rate-limit.
+//
+// Le site envoie exactement :
+//   { activite, nom, prenom, email, telephone, modele, reparations:[...], message }
+// vers /api/public/site/quote-requests. Le plugin est enregistré deux fois (racine et /api)
+// pour accepter les deux formes d'URL sans réécriture côté hébergeur.
+//
+// Aucune réponse publique ne contient le prix d'achat, la marge ou une note interne.
+import type { FastifyInstance } from 'fastify';
+import crypto from 'node:crypto';
+import { adminQuery } from '../db.js';
+import { config } from '../config.js';
+import { normalizeSiteQuote, computeQuoteTotals, SiteQuoteError, SITE_REPAIR_LABELS, VAT_FRANCHISE_NOTICE } from '../services/site-quote.js';
+
+const cents = (value: unknown): number | null => {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
+};
+
+/** Canal public actif pour une activité. Un canal inactif ou absent ne sert aucune donnée. */
+async function activeChannel(activity: string) {
+  const orgFilter = config.AURION_SITE_ORGANIZATION_ID || null;
+  return (await adminQuery(
+    `select c.id,c.organization_id,c.activity_id,c.code,c.label,c.public_origin,c.contact_email,c.contact_phone,
+            a.name as activity_name,a.vat_rate,a.vat_regime
+     from site_channels c join activities a on a.id=c.activity_id and a.organization_id=c.organization_id
+     where c.code=$1 and c.active=true and ($2::uuid is null or c.organization_id=$2::uuid)
+     order by c.created_at limit 1`,
+    [activity, orgFilter],
+  )).rows[0] || null;
+}
+
+function originAllowed(channel: any, origin: string): boolean {
+  if (!origin) return true; // envoi serveur à serveur : le rate-limit et le canal restent les gardes
+  const declared = String(channel.public_origin || '').trim().replace(/\/$/, '');
+  if (!declared) return true; // canal en cours de configuration : ne bloque pas la recette
+  return declared === origin.replace(/\/$/, '');
+}
+
+export async function sitePublicRoutes(app: FastifyInstance) {
+  // Catalogue public : libellés, garanties et prix publics validés. Jamais de coût d'achat.
+  app.get('/public/site/catalog', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (request, reply) => {
+    const activity = String((request.query as any)?.activite || (request.query as any)?.activity || 'easyfixit').toLowerCase();
+    const channel = await activeChannel(activity);
+    if (!channel) {
+      return reply.code(503).send({
+        error: 'SITE_NOT_CONFIGURED',
+        message: 'Le canal public de cette activité n’est pas encore configuré dans Aurion.',
+      });
+    }
+    const items = (await adminQuery(
+      `select kind,code,label,public_price_ttc_cents,duration_minutes,warranty_months,sort_order
+       from site_catalog_items
+       where organization_id=$1 and activity_id=$2 and active=true
+       order by kind desc,sort_order,label`,
+      [channel.organization_id, channel.activity_id],
+    )).rows.map((row: any) => ({
+      kind: row.kind,
+      code: row.code,
+      label: row.label,
+      // Prix public TTC. NULL = « sur devis », jamais un zéro trompeur.
+      publicPriceTtcCents: cents(row.public_price_ttc_cents),
+      durationMinutes: row.duration_minutes === null ? null : Number(row.duration_minutes),
+      warrantyMonths: row.warranty_months === null ? null : Number(row.warranty_months),
+    }));
+    return {
+      activity,
+      label: channel.label,
+      contactEmail: channel.contact_email,
+      contactPhone: channel.contact_phone,
+      franchiseVat: true,
+      vatNotice: VAT_FRANCHISE_NOTICE,
+      repairs: items.filter((item: any) => item.kind === 'repair'),
+      models: items.filter((item: any) => item.kind === 'model'),
+      knownRepairLabels: [...SITE_REPAIR_LABELS],
+    };
+  });
+
+  app.post('/public/site/quote-requests', { config: { rateLimit: { max: 8, timeWindow: '10 minutes' } } }, async (request, reply) => {
+    let input;
+    try {
+      input = normalizeSiteQuote(request.body);
+    } catch (error) {
+      if (error instanceof SiteQuoteError) {
+        return reply.code(error.status).send({ error: error.code, message: error.message, details: error.details ?? null });
+      }
+      throw error;
+    }
+
+    const channel = await activeChannel(input.activity);
+    if (!channel) {
+      return reply.code(503).send({
+        error: 'SITE_NOT_CONFIGURED',
+        message: 'Le canal public de cette activité n’est pas encore configuré dans Aurion.',
+      });
+    }
+    const origin = String(request.headers.origin || '').trim();
+    if (!originAllowed(channel, origin)) {
+      return reply.code(403).send({ error: 'ORIGIN_NOT_ALLOWED', message: 'Origine non autorisée pour ce canal.' });
+    }
+
+    const catalog = (await adminQuery(
+      `select kind,label,public_price_ttc_cents,sort_order from site_catalog_items
+       where organization_id=$1 and activity_id=$2 and active=true`,
+      [channel.organization_id, channel.activity_id],
+    )).rows;
+    const priceByLabel = new Map<string, number | null>();
+    for (const row of catalog) {
+      if (row.kind === 'repair') priceByLabel.set(String(row.label).trim().toLowerCase(), cents(row.public_price_ttc_cents));
+    }
+    const pageItem = catalog.find((row: any) => row.kind === 'repair' && /^(page|site vitrine)$/i.test(String(row.label).trim()));
+
+    let totals: { htCents: number; vatCents: number; ttcCents: number } | null = null;
+    let pricingStatus: 'calculated' | 'to_quote' = 'to_quote';
+    if (input.activity === 'easyweb') {
+      const unit = cents(pageItem?.public_price_ttc_cents);
+      const pages = input.pages ?? 1;
+      if (unit !== null) {
+        // Franchise : le prix public est TTC et HT à la fois.
+        totals = computeQuoteTotals([{ label: input.repairs[0], quantity: pages, unitPriceHtCents: unit }], 0);
+        pricingStatus = 'calculated';
+      }
+    } else {
+      const amounts: number[] = [];
+      let complete = true;
+      for (const repair of input.repairs) {
+        const price = priceByLabel.get(repair.trim().toLowerCase());
+        if (price === null || price === undefined) { complete = false; break; }
+        amounts.push(price);
+      }
+      if (complete && amounts.length) {
+        totals = computeQuoteTotals(amounts.map((amount, index) => ({ label: input.repairs[index], quantity: 1, unitPriceHtCents: amount })), 0);
+        pricingStatus = 'calculated';
+      }
+    }
+
+    const fingerprint = crypto.createHash('sha256')
+      .update([input.activity, input.email, input.model, input.repairs.join('|'), new Date().toISOString().slice(0, 10)].join('\n'))
+      .digest('hex');
+    const duplicate = (await adminQuery(
+      `select id,status,created_at from site_quote_requests
+       where organization_id=$1 and request_fingerprint=$2 and status in ('pending','approved','sent')
+         and created_at > now() - interval '30 days'
+       order by created_at desc limit 1`,
+      [channel.organization_id, fingerprint],
+    )).rows[0];
+    if (duplicate) {
+      return reply.code(202).send({ ok: true, requestId: duplicate.id, status: duplicate.status, duplicate: true });
+    }
+
+    const inserted = (await adminQuery(
+      `insert into site_quote_requests(
+         organization_id,activity_id,status,pricing_status,first_name,last_name,email,phone,model,repairs,message,pages,
+         source_origin,request_fingerprint,total_ht_cents,total_vat_cents,total_ttc_cents
+       ) values($1,$2,'pending',$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16)
+       returning id,status,created_at`,
+      [
+        channel.organization_id, channel.activity_id, pricingStatus,
+        input.firstName, input.lastName, input.email, input.phone, input.model,
+        JSON.stringify(input.repairs), input.message, input.pages,
+        origin || null, fingerprint,
+        totals?.htCents ?? null, totals?.vatCents ?? null, totals?.ttcCents ?? null,
+      ],
+    )).rows[0];
+
+    // Fiche client créée dès la réception (exigence : la demande entre dans Aurion avec son
+    // client), puis rattachée à la demande. Le devis reste en attente de validation.
+    const clientId = crypto.randomUUID();
+    await adminQuery(
+      `insert into clients(id,organization_id,activity_id,name,email,phone,address)
+       values($1,$2,$3,$4,$5,$6,null)`,
+      [clientId, channel.organization_id, channel.activity_id, `${input.firstName} ${input.lastName}`.trim(), input.email, input.phone],
+    );
+    await adminQuery('update site_quote_requests set client_id=$2 where id=$1', [inserted.id, clientId]);
+
+    // Réponse minimale : identifiant et statut. Aucun prix, aucun coût, aucune donnée interne.
+    return reply.code(202).send({
+      ok: true,
+      requestId: inserted.id,
+      status: inserted.status,
+      message: 'Demande reçue. Le devis sera envoyé par e-mail après validation.',
+    });
+  });
+}

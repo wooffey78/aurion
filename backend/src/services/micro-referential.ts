@@ -227,6 +227,13 @@ export function splitByCategory(lines: SplitLine[], docCategory: string | null |
 export async function categoryAccounting(orgId: string, activityId: string | null, year: number, client?: { query: (sql: string, params?: unknown[]) => Promise<any> }) {
   const ex = client ?? { query };
   const versions = await loadReferentialVersions(ex);
+  const orgRow = (await ex.query('select revenue_basis,vl_option,vl_effective_from from organizations where id=$1', [orgId])).rows[0] || {};
+  // Base « encaissé » (Damien) : le CA, les cotisations et les seuils portent sur les
+  // règlements datés, jamais sur la seule émission de la facture.
+  if (String(orgRow.revenue_basis || 'billed') === 'collected') {
+    const collected = await collectedCategoryAccounting(ex, versions, orgId, activityId, year);
+    return applyVlOption(collected, orgRow);
+  }
   const rows = (await ex.query(
     `select q.id invoice_id,q.created_at::date invoice_date,q.activity_category doc_category,
             coalesce((select json_agg(json_build_object('amountHt',i.quantity*i.unit_price,'category',i.activity_category) order by i.position) from quote_items i where i.quote_id=q.id),'[]'::json) items
@@ -292,5 +299,103 @@ export async function categoryAccounting(orgId: string, activityId: string | nul
   }
   total.rows = [...byCat.values()];
   total.version = total.unassignedHt >= 0 && parts.length ? parts[parts.length - 1].version : total.version;
+  return applyVlOption(total, orgRow);
+}
+
+/**
+ * Le versement libératoire n'est estimé QUE si l'option est déclarée « oui » et si sa date
+ * d'effet est atteinte. Sinon il reste à zéro : impôt non dû, jamais deviné.
+ */
+function applyVlOption(result: CategorySplitResult, org: any): CategorySplitResult {
+  const option = String(org?.vl_option || 'inconnu').toLowerCase();
+  const from = org?.vl_effective_from ? String(org.vl_effective_from).slice(0, 10) : null;
+  const today = new Date().toISOString().slice(0, 10);
+  const applies = option === 'oui' && (!from || from <= today);
+  if (applies) return result;
+  return {
+    ...result,
+    taxTotal: 0,
+    rows: result.rows.map(row => ({ ...row, taxRate: 0, taxAmount: 0 })),
+  };
+}
+
+/** Ventilation par catégorie sur les ENCAISSEMENTS datés (mode « collected »). */
+async function collectedCategoryAccounting(
+  ex: { query: (sql: string, params?: unknown[]) => Promise<any> },
+  versions: MicroReferentialVersion[],
+  orgId: string, activityId: string | null, year: number,
+): Promise<CategorySplitResult> {
+  const rows = (await ex.query(
+    `with paid as (
+       select p.id payment_id,to_char(p.paid_at,'YYYY-MM-DD') paid_date,p.amount::numeric amount,
+              q.id quote_id,q.total_ttc,q.vat_rate,q.activity_category doc_category
+       from invoice_payments p join quotes q on q.id=p.quote_id
+       where q.organization_id=$1 and ($2::uuid is null or q.activity_id=$2::uuid)
+         and p.paid_at >= make_date($3,1,1) and p.paid_at < make_date($3+1,1,1)
+         and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')
+       union all
+       select null::uuid,to_char(coalesce(q.paid_at,q.updated_at,q.created_at),'YYYY-MM-DD'),q.amount_paid::numeric,
+              q.id,q.total_ttc,q.vat_rate,q.activity_category
+       from quotes q
+       where q.organization_id=$1 and ($2::uuid is null or q.activity_id=$2::uuid)
+         and q.document_type='invoice' and q.payment_status in ('paid','partially_paid')
+         and coalesce(q.amount_paid,0)>0 and not exists(select 1 from invoice_payments p2 where p2.quote_id=q.id)
+         and coalesce(q.paid_at,q.updated_at,q.created_at) >= make_date($3,1,1)
+         and coalesce(q.paid_at,q.updated_at,q.created_at) < make_date($3+1,1,1)
+         and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')
+     )
+     select paid.*,coalesce((select json_agg(json_build_object('amountHt',i.quantity*i.unit_price,'category',i.activity_category) order by i.position)
+              from quote_items i where i.quote_id=paid.quote_id),'[]'::json) items
+     from paid`,
+    [orgId, activityId, year],
+  )).rows;
+  const perDate = new Map<string, SplitLine[]>();
+  for (const r of rows) {
+    const total = Math.max(0, num(r.total_ttc));
+    const amount = Math.max(0, num(r.amount));
+    // Quote-part encaissée : un acompte ne compte que pour sa part réelle du document.
+    const ratio = total > 0 ? Math.min(1, amount / total) : 0;
+    let lines: SplitLine[] = Array.isArray(r.items) && r.items.length
+      ? r.items.map((i: any) => ({ amountHt: Math.max(0, num(i.amountHt)) * ratio, category: i.category ?? null }))
+      : [];
+    if (!lines.length) {
+      const ht = total > 0 ? amount / (1 + num(r.vat_rate) / 100) : amount;
+      lines = [{ amountHt: ht, category: r.doc_category || null }];
+    }
+    for (const line of lines) if (!line.category && r.doc_category) line.category = String(r.doc_category);
+    const date = String(r.paid_date || '').slice(0, 10);
+    if (!perDate.has(date)) perDate.set(date, []);
+    perDate.get(date)!.push(...lines);
+  }
+  const parts = [...perDate.entries()].map(([date, lines]) => splitByCategory(lines, null, versions, date));
+  return mergeParts(parts);
+}
+
+/** Fusionne des ventilations datées sans compter deux fois la première ligne. */
+function mergeParts(parts: CategorySplitResult[]): CategorySplitResult {
+  const total: CategorySplitResult = {
+    version: parts[0]?.version || null, effectiveFrom: parts[0]?.effectiveFrom || null, source: parts[0]?.source || null,
+    rows: [], caHt: 0, socialTotal: 0, cfpTotal: 0, contributionsTotal: 0, taxTotal: 0, unassignedHt: 0,
+  };
+  const byCat = new Map<string, CategorySplitRow>();
+  const round = (value: number) => Math.round(value * 100) / 100;
+  for (const part of parts) {
+    total.caHt = round(total.caHt + part.caHt);
+    total.socialTotal = round(total.socialTotal + part.socialTotal);
+    total.cfpTotal = round(total.cfpTotal + part.cfpTotal);
+    total.contributionsTotal = round(total.contributionsTotal + part.contributionsTotal);
+    total.taxTotal = round(total.taxTotal + part.taxTotal);
+    total.unassignedHt = round(total.unassignedHt + part.unassignedHt);
+    for (const row of part.rows) {
+      if (!byCat.has(row.category)) byCat.set(row.category, { ...row, caHt: 0, socialAmount: 0, cfpAmount: 0, contributionsTotal: 0, taxAmount: 0 });
+      const cur = byCat.get(row.category)!;
+      cur.caHt = round(cur.caHt + row.caHt);
+      cur.socialAmount = round(cur.socialAmount + row.socialAmount);
+      cur.cfpAmount = round(cur.cfpAmount + row.cfpAmount);
+      cur.contributionsTotal = round(cur.contributionsTotal + row.contributionsTotal);
+      cur.taxAmount = round(cur.taxAmount + row.taxAmount);
+    }
+  }
+  total.rows = [...byCat.values()];
   return total;
 }
