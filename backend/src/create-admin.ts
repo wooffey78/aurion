@@ -4,6 +4,7 @@ import { stdin as input, stdout as output } from 'node:process';
 import { db, query } from './db.js';
 import { hashPassword } from './services/passwords.js';
 import { adminAllowlist } from './routes/support.js';
+import { bootstrapBusinessProfile } from './services/business-profile.js';
 
 const rl=readline.createInterface({input,output});
 try{
@@ -17,6 +18,16 @@ try{
  if(existing){
    await query('insert into platform_admins(user_id) values($1) on conflict do nothing',[existing.id]);
    console.log(`Administrateur activé pour ${email}.`);
+   // Profil d'entreprise idempotent : deux activités, site public, garanties, catalogue.
+   const membership=(await query('select organization_id from organization_members where user_id=$1 order by created_at limit 1',[existing.id])).rows[0];
+   if(membership?.organization_id){
+     try{
+       const summary=await bootstrapBusinessProfile(String(membership.organization_id),existing.id);
+       console.log(`Profil initialisé : ${summary.activities.map(a=>a.name).join(', ')} — base ${summary.revenueBasis}, TVA ${summary.vatRegime}.`);
+     }catch(error:any){
+       console.warn(`Profil d'entreprise non initialisé (${String(error?.message||error)}). Utilisez POST /admin/business/bootstrap.`);
+     }
+   }
  }else{
    const userId=crypto.randomUUID(),orgId=crypto.randomUUID(),client=await db.connect();
    try{
@@ -28,6 +39,12 @@ try{
      await client.query('insert into platform_admins(user_id) values($1)',[userId]);
      await client.query('commit');
    }catch(e){await client.query('rollback');throw e}finally{client.release()}
+   try{
+     const summary=await bootstrapBusinessProfile(orgId,userId);
+     console.log(`Profil initialisé : ${summary.activities.map(a=>a.name).join(', ')} — base ${summary.revenueBasis}, TVA ${summary.vatRegime}.`);
+   }catch(error:any){
+     console.warn(`Profil d'entreprise non initialisé (${String(error?.message||error)}). Utilisez POST /admin/business/bootstrap.`);
+   }
    console.log(`Compte administrateur créé : ${email}`);
  }
 }finally{await rl.close();await db.end()}

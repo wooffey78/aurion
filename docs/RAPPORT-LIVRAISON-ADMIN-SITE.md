@@ -15,7 +15,8 @@ Trois barrières indépendantes :
      `platform_admins` pour une autre adresse lève `ADMIN_NOT_ALLOWLISTED` (SQLSTATE 42501) ;
    - les lignes `platform_admins` existantes non autorisées sont supprimées.
 2. **Code serveur** (`backend/src/routes/support.ts`) : `isAdmin` exige le rôle **et**
-   l'adresse autorisée. Le rôle seul ne donne plus rien.
+   l'adresse autorisée. Le rôle seul ne donne plus rien. `npm run admin:create` initialise
+   aussi le profil d'entreprise (deux activités, site public) pour le compte autorisé.
 3. **Création de compte admin** (`backend/src/create-admin.ts`) : `admin:create` refuse
    une adresse hors liste avant toute écriture.
 
@@ -82,6 +83,12 @@ conservé et désormais la source des agrégats.
 - `organizations.revenue_basis` (`billed` / `collected`) ;
 - `site_channels`, `site_catalog_items`, `site_quote_requests` avec RLS ;
 - index de file d'attente et contrainte de forme sur l'e-mail public.
+
+`backend/migrations/128_seed_business_profile.sql` et
+`129_seed_existing_organization.sql` — amorçage idempotent, limité au SIRET
+`88848569500033` (ou à l'unique organisation) : deux activités, canaux publics,
+garanties et catalogue. 129 promeut aussi l'administrateur de référence si son compte
+existe déjà. Aucun prix de réparation n'est inventé ; EasyWeb reste à 90 € la page.
 
 Aucune table existante n'est réécrite, aucune migration antérieure n'est modifiée.
 
