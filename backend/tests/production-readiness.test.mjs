@@ -34,7 +34,9 @@ test('Render blueprint targets the existing Frankfurt service and external produ
   assert.match(render, /name: aurion-postgres-test-2/);
   assert.match(render, /key: DATABASE_URL[\s\S]{0,120}?(fromDatabase:|sync: false)/);
   assert.match(render, /key: AURION_MIGRATION_DATABASE_URL[\s\S]{0,120}?(fromDatabase:|sync: false)/);
-  assert.match(render, /key: AURION_RUNTIME_DB_ROLE\s+sync: false/);
+  // Le nom du rôle runtime n'est pas un secret : il est déclaré pour que les migrations
+  // accordent les privilèges au bon rôle sur la base Render.
+  assert.match(render, /key: AURION_RUNTIME_DB_ROLE\s+value: aurion_runtime/);
   assert.doesNotMatch(render, /postgres(?:ql)?:\/\/[^\s"']*:[^\s"']*@/i);
   assert.match(render, /key: HOST\s+value: 0\.0\.0\.0/);
   assert.match(render, /healthCheckPath: \/health\/db/);
