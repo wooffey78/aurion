@@ -128,8 +128,24 @@ test('bloc24: X-Request-Id renvoyé sur chaque requête, /health liveness, /heal
   const metrics = await mod.app.inject({ method: 'GET', url: '/internal/metrics', headers: auth });
   assert.ok([403, 404].includes(metrics.statusCode), 'un compte normal n\u2019accède pas aux métriques');
   // Un administrateur platform (via le pool admin) voit les métriques sans donnée personnelle.
-  await mod.db.query("insert into platform_admins(user_id) values($1) on conflict do nothing", [A.userId]);
-  const adminToken = await mod.signAccessToken({ userId: A.userId, organizationId: A.organizationId, role: 'owner', sv: Number((await mod.db.query('select session_version from users where id=$1', [A.userId])).rows[0]?.session_version || 0) });
+  // L'unique administrateur autorisé (migration 127) est un compte dédié.
+  const ADMIN_EMAIL = 'wooffey78mlj85@gmail.com';
+  let adminId = (await mod.db.query('select id from users where lower(email)=lower($1)', [ADMIN_EMAIL])).rows[0]?.id;
+  if (!adminId) {
+    try {
+      adminId = (await mod.db.query('insert into users(id,email,password_hash) values($1,$2,\'x\') returning id', [uuid(), ADMIN_EMAIL])).rows[0].id;
+    } catch {
+      adminId = (await mod.db.query('select id from users where lower(email)=lower($1)', [ADMIN_EMAIL])).rows[0].id;
+    }
+  }
+  await mod.db.query('insert into platform_admins(user_id) values($1) on conflict do nothing', [adminId]);
+  let adminOrg = (await mod.db.query('select organization_id from organization_members where user_id=$1 limit 1', [adminId])).rows[0]?.organization_id;
+  if (!adminOrg) {
+    adminOrg = uuid();
+    await mod.db.query(`insert into organizations(id,name,activity) values($1,$2,'Plateforme')`, [adminOrg, `Admin ${adminOrg.slice(0, 8)}`]);
+    await mod.db.query(`insert into organization_members(organization_id,user_id,role) values($1,$2,'owner')`, [adminOrg, adminId]);
+  }
+  const adminToken = await mod.signAccessToken({ userId: adminId, organizationId: adminOrg, role: 'owner', sv: Number((await mod.db.query('select session_version from users where id=$1', [adminId])).rows[0]?.session_version || 0) });
   const metricsAdmin = await mod.app.inject({ method: 'GET', url: '/internal/metrics', headers: { authorization: `Bearer ${adminToken}` } });
   assert.equal(metricsAdmin.statusCode, 200, metricsAdmin.body);
   const m = metricsAdmin.json();

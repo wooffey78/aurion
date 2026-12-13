@@ -121,11 +121,13 @@ export async function evaluateThreshold(
   partName = '',
 ): Promise<boolean> {
   if (threshold <= 0) return false;
-  if (round2(available) < round2(threshold)) {
+  // Le seuil est un point de réapprovisionnement : atteindre le minimum déclenche l'alerte
+  // (stock disponible égal au seuil = à réapprovisionner, pas seulement en dessous).
+  if (round2(available) <= round2(threshold)) {
     await emitOrgEvent(organizationId, {
       type: 'stock_below_threshold',
       title: partName ? `Stock faible : ${partName}` : 'Stock faible',
-      description: `Stock disponible ${round2(available)} ${available === 1 ? 'unité' : 'unités'} (physique ${round2(physical)}), sous le seuil de réapprovisionnement ${round2(threshold)}. Une proposition de réapprovisionnement peut être préparée — aucune commande n'est créée automatiquement.`,
+      description: `Stock disponible ${round2(available)} ${available === 1 ? 'unité' : 'unités'} (physique ${round2(physical)}), au seuil de réapprovisionnement ${round2(threshold)}. Une proposition de réapprovisionnement peut être préparée — aucune commande n'est créée automatiquement.`,
       severity: 'warning',
       source: 'stock',
       internalPath: '/catalogue',
@@ -264,7 +266,7 @@ export async function stockSummary(organizationId: string, activityId: string | 
     physical: round2(Number(r.physical || 0)), reserved: round2(Number(r.reserved || 0)),
     available: round2(Number(r.available || 0)), ordered: round2(Number(r.ordered || 0)),
     threshold: round2(Number(r.threshold || 0)), storageLocation: r.storage_location ?? null,
-    belowThreshold: Number(r.threshold || 0) > 0 && round2(Number(r.available || 0)) < round2(Number(r.threshold || 0)),
+    belowThreshold: Number(r.threshold || 0) > 0 && round2(Number(r.available || 0)) <= round2(Number(r.threshold || 0)),
   }));
   return { parts: rows, belowThreshold: rows.filter(p => p.belowThreshold) };
 }

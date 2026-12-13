@@ -37,12 +37,23 @@ const uuid = () => crypto.randomUUID();
 
 test('bloc12: VIP accordé à un compte existant (sans doublon, sans platform_admin, tracé)', { skip }, async () => {
   const mod = await boot();
-  // Administrateur plateforme (inviteur).
-  const adminId = uuid(), adminOrg = uuid();
-  await mod.db.query(`insert into organizations(id,name,activity) values($1,$2,'Plateforme')`, [adminOrg, `Admin ${adminOrg.slice(0, 8)}`]);
-  await mod.db.query(`insert into users(id,email,password_hash) values($1,$2,'x')`, [adminId, `b12admin-${crypto.randomUUID()}@example.test`]);
-  await mod.db.query(`insert into organization_members(organization_id,user_id,role) values($1,$2,'owner')`, [adminOrg, adminId]);
-  await mod.db.query(`insert into platform_admins(user_id) values($1)`, [adminId]);
+  // Administrateur plateforme (inviteur) : l'unique adresse autorisée (migration 127).
+  const ADMIN_EMAIL = 'wooffey78mlj85@gmail.com';
+  let adminId = (await mod.db.query('select id from users where lower(email)=lower($1)', [ADMIN_EMAIL])).rows[0]?.id;
+  if (!adminId) {
+    try {
+      adminId = (await mod.db.query('insert into users(id,email,password_hash) values($1,$2,\'x\') returning id', [uuid(), ADMIN_EMAIL])).rows[0].id;
+    } catch {
+      adminId = (await mod.db.query('select id from users where lower(email)=lower($1)', [ADMIN_EMAIL])).rows[0].id;
+    }
+  }
+  await mod.db.query('insert into platform_admins(user_id) values($1) on conflict do nothing', [adminId]);
+  let adminOrg = (await mod.db.query('select organization_id from organization_members where user_id=$1 limit 1', [adminId])).rows[0]?.organization_id;
+  if (!adminOrg) {
+    adminOrg = uuid();
+    await mod.db.query(`insert into organizations(id,name,activity) values($1,$2,'Plateforme')`, [adminOrg, `Admin ${adminOrg.slice(0, 8)}`]);
+    await mod.db.query(`insert into organization_members(organization_id,user_id,role) values($1,$2,'owner')`, [adminOrg, adminId]);
+  }
   const svA = Number((await mod.db.query('select session_version from users where id=$1', [adminId])).rows[0]?.session_version || 0);
   const adminToken = await mod.signAccessToken({ userId: adminId, organizationId: adminOrg, role: 'owner', sv: svA });
 

@@ -199,7 +199,9 @@ test('Bloc 08 — réservations : suppression du devis et du rendez-vous libère
   const summary2 = await app.inject({ method: 'GET', url: '/stock/summary', headers });
   assert.equal(summary2.json().parts[0].available, 5); // réservation libérée avec le document
   await db.withTenant(organizationId, async () => {
-    const r = (await db.query(`select status from part_reservations where quote_id=$1`, [quoteId])).rows[0];
+    // La suppression du document met quote_id à NULL (FK) : la réservation reste tracée et
+    // libérée, rattachée à l'article.
+    const r = (await db.query(`select status from part_reservations where part_id=$1 order by created_at desc limit 1`, [partId])).rows[0];
     assert.equal(r.status, 'released');
   });
 });

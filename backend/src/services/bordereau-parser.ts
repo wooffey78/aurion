@@ -67,6 +67,18 @@ export function parseFrenchNumber(raw: string): number | null {
 
 const HEADER_KEYWORDS = /^(bordereau|bon de (livraison|commande|travail)|facture|devis|récapitulatif|recapitulatif)\b/i;
 
+// PDFKit (et la majorité des générateurs) encode le texte en WinAnsiEncoding : les octets
+// 0x80–0x9F ne sont PAS les caractères de contrôle Latin-1 mais €, ’ , “ ” , – , œ, etc.
+// Sans cette table, « 89,90 € » devenait « 89,90 \u0080 » et aucune ligne de pièce n'était
+// reconnue ; l'apostrophe de « Main-d'œuvre » disparaissait de même.
+const WIN_ANSI_C1: Record<number, string> = {
+  0x80: '€', 0x82: '‚', 0x83: 'ƒ', 0x84: '„', 0x85: '…', 0x86: '†', 0x87: '‡',
+  0x88: 'ˆ', 0x89: '‰', 0x8a: 'Š', 0x8b: '‹', 0x8c: 'Œ', 0x8e: 'Ž', 0x91: '‘',
+  0x92: '’', 0x93: '“', 0x94: '”', 0x95: '•', 0x96: '–', 0x97: '—', 0x98: '˜',
+  0x99: '™', 0x9a: 'š', 0x9b: '›', 0x9c: 'œ', 0x9e: 'ž', 0x9f: 'Ÿ',
+};
+const decodeWinAnsi = (text: string): string => text.replace(/[\u0080-\u009f]/g, ch => WIN_ANSI_C1[ch.charCodeAt(0)] ?? '');
+
 /** Décode une chaîne littérale PDF « (…) » : échappements, octal et caractères spéciaux. */
 function decodePdfLiteral(raw: string): string {
   const body = raw.slice(1, -1);
@@ -91,7 +103,7 @@ function decodePdfLiteral(raw: string): string {
       if (next === '\r' && body[i + 1] === '\n') i++;
     } else out += next;
   }
-  return out;
+  return decodeWinAnsi(out);
 }
 /** Décode une chaîne hexadécimale PDF « <…> » (UTF-16BE si BOM, sinon Latin-1). */
 function decodePdfHex(raw: string): string {
@@ -103,7 +115,7 @@ function decodePdfHex(raw: string): string {
     for (let i = 2; i + 1 < bytes.length; i += 2) out += String.fromCharCode(bytes.readUInt16BE(i));
     return out;
   }
-  return bytes.toString('latin1');
+  return decodeWinAnsi(bytes.toString('latin1'));
 }
 /**
  * Extrait le texte d'un PDF en mémoire, sans binaire externe. Prend en charge les flux

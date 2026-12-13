@@ -17,7 +17,7 @@ export async function organizationRoutes(app: FastifyInstance) {
   app.get("/organization", async (request, reply) => {
     await syncPrimaryActivityFromOrganization(request.auth!.organizationId);
     const r = await query(
-      `select id,name,activity,custom_activity,siren,siret,legal_form,address,postal_code,city,website,configuration_data,configuration_incomplete,vl_option,vl_verified,vl_effective_from,urssaf_periodicity,urssaf_periodicity_effective_from,urssaf_periodicity_changed_at,identity_source,identity_checked_at,(logo_key is not null) as has_logo,created_at,updated_at
+      `select id,name,activity,custom_activity,siren,siret,legal_form,address,postal_code,city,website,configuration_data,configuration_incomplete,vl_option,vl_verified,to_char(vl_effective_from,'YYYY-MM-DD') as vl_effective_from,urssaf_periodicity,to_char(urssaf_periodicity_effective_from,'YYYY-MM-DD') as urssaf_periodicity_effective_from,urssaf_periodicity_changed_at,identity_source,identity_checked_at,(logo_key is not null) as has_logo,created_at,updated_at
        from organizations where id=$1`,
       [request.auth!.organizationId],
     );
@@ -52,7 +52,7 @@ export async function organizationRoutes(app: FastifyInstance) {
     // Les changements sont horodatés dans fiscal_options_history (reconstitution historique,
     // mise à jour en cours d'année) ; aucune détection automatique au SIRET.
     const before = (await query(
-      `select vl_option,vl_verified,vl_effective_from,urssaf_periodicity,urssaf_periodicity_effective_from,name,siren,siret,legal_form,address from organizations where id=$1`,
+      `select vl_option,vl_verified,to_char(vl_effective_from,'YYYY-MM-DD') as vl_effective_from,urssaf_periodicity,to_char(urssaf_periodicity_effective_from,'YYYY-MM-DD') as urssaf_periodicity_effective_from,name,siren,siret,legal_form,address from organizations where id=$1`,
       [request.auth!.organizationId],
     )).rows[0];
     const vlOption = (d as any).vlOption !== undefined ? (d as any).vlOption : (before?.vl_option || 'inconnu');
@@ -78,7 +78,7 @@ export async function organizationRoutes(app: FastifyInstance) {
            identity_checked_at=case when $19::varchar='registre-public' and ($4::varchar is distinct from $20::varchar or $5::varchar is distinct from $21::varchar or $1::varchar is distinct from $22::varchar or $6::varchar is distinct from $23::varchar or $7::varchar is distinct from $24::varchar)
                                 then now() else identity_checked_at end
        where id=$25
-       returning id,name,activity,custom_activity,siren,siret,legal_form,address,postal_code,city,website,configuration_data,configuration_incomplete,vl_option,vl_verified,vl_effective_from,urssaf_periodicity,urssaf_periodicity_effective_from,urssaf_periodicity_changed_at,identity_source,identity_checked_at,(logo_key is not null) as has_logo,updated_at`,
+       returning id,name,activity,custom_activity,siren,siret,legal_form,address,postal_code,city,website,configuration_data,configuration_incomplete,vl_option,vl_verified,to_char(vl_effective_from,'YYYY-MM-DD') as vl_effective_from,urssaf_periodicity,to_char(urssaf_periodicity_effective_from,'YYYY-MM-DD') as urssaf_periodicity_effective_from,urssaf_periodicity_changed_at,identity_source,identity_checked_at,(logo_key is not null) as has_logo,updated_at`,
       [
         d.name,
         d.activity,
@@ -140,7 +140,7 @@ export async function organizationRoutes(app: FastifyInstance) {
     await syncPrimaryActivityFromOrganization(request.auth!.organizationId, { forceIdentity: true });
     await applyConfigurationQuestionnaire(request.auth!.organizationId, (d as any).configurationData);
     const fresh = await query(
-      `select id,name,activity,custom_activity,siren,siret,legal_form,address,postal_code,city,website,configuration_data,configuration_incomplete,vl_option,vl_verified,vl_effective_from,urssaf_periodicity,urssaf_periodicity_effective_from,urssaf_periodicity_changed_at,identity_source,identity_checked_at,(logo_key is not null) as has_logo,created_at,updated_at
+      `select id,name,activity,custom_activity,siren,siret,legal_form,address,postal_code,city,website,configuration_data,configuration_incomplete,vl_option,vl_verified,to_char(vl_effective_from,'YYYY-MM-DD') as vl_effective_from,urssaf_periodicity,to_char(urssaf_periodicity_effective_from,'YYYY-MM-DD') as urssaf_periodicity_effective_from,urssaf_periodicity_changed_at,identity_source,identity_checked_at,(logo_key is not null) as has_logo,created_at,updated_at
        from organizations where id=$1`,
       [request.auth!.organizationId],
     );

@@ -24,7 +24,15 @@ import { createHash } from 'node:crypto';
 import { existsSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import pg from 'pg';
 const pathJoin = path.join;
+// Les factures de recette sont antidatées : c'est une écriture de FIXTURE, pas un chemin
+// applicatif. Elle utilise le rôle de migration (superutilisateur en CI) et désactive les
+// déclencheurs uniquement le temps de la transaction (session_replication_role=replica).
+// Le code de production et le rôle applicatif restent soumis à l'immutabilité des documents.
+const ownerPool = process.env.AURION_MIGRATION_DATABASE_URL
+  ? new pg.Pool({ connectionString: process.env.AURION_MIGRATION_DATABASE_URL, max: 2 })
+  : null;
 
 process.env.NODE_ENV ||= 'test';
 process.env.AURION_INTEGRATION_TESTS ||= '1';
@@ -52,6 +60,7 @@ test.after(async () => {
     if (modules.db.adminDb) await modules.db.adminDb.end().catch(() => {});
     fixtureServer.close();
   }
+  if (ownerPool) await ownerPool.end().catch(() => {});
 });
 
 const modules = ready ? { app: null, db: null, storage: null, signAccessToken: null } : null;
@@ -78,10 +87,22 @@ const PERIOD = { periodStart: '2026-10-01', periodEnd: '2026-10-31', periodicity
 // Les factures de recette sont créées puis antidatées en base (created_at dans la période) :
 // les paiements de recette sont ensuite encaissés dans la même période (dates passées).
 async function backdateInvoice(mod, account, invoiceId, isoDate) {
-  await mod.db.withTenant(account.organizationId, () => mod.db.query(
-    `update quotes set created_at=$2::timestamptz where id=$1 and organization_id=$3`,
-    [invoiceId, `${isoDate}T10:00:00Z`, account.organizationId],
-  ));
+  assert.ok(ownerPool, 'AURION_MIGRATION_DATABASE_URL requis pour antidater les factures de recette');
+  const client = await ownerPool.connect();
+  try {
+    await client.query('begin');
+    await client.query("set local session_replication_role='replica'");
+    await client.query(
+      `update quotes set created_at=$2::timestamptz where id=$1 and organization_id=$3`,
+      [invoiceId, `${isoDate}T10:00:00Z`, account.organizationId],
+    );
+    await client.query('commit');
+  } catch (error) {
+    await client.query('rollback').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 // ------------------------------------------------------------------ serveur PA de recette

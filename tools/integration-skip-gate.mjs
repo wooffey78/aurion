@@ -209,6 +209,11 @@ function runTests(files) {
     const chunks = [];
     const child = spawn(process.execPath, [
       '--test',
+      // Les fichiers partagent UNE base PostgreSQL : certains rejouent des migrations
+      // (drop/create trigger) ou vident une file globale. Les exécuter en parallèle provoque
+      // des interblocages et des courses entre fixtures. L'exécution séquentielle reste bornée
+      // (quelques minutes) et rend la porte déterministe.
+      '--test-concurrency=1',
       `--test-reporter=${pathToFileURL(reporterPath).href}`,
       '--test-reporter-destination=stdout',
       '--test-reporter=spec',

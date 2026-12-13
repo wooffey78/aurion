@@ -137,10 +137,11 @@ test('bloc9: déclaration VL + périodicité, historique horodaté, validation e
   const changed = (await mod.app.inject({ method: 'GET', url: '/organization', headers: auth })).json();
   assert.equal(changed.urssaf_periodicity, 'mensuelle');
   assert.ok(changed.urssaf_periodicity_changed_at);
-  const periodHistory = (await mod.db.withTenant(A.organizationId, () => mod.db.query("select effective_from from fiscal_options_history where organization_id=$1 and field='urssaf_periodicity' order by recorded_at", [A.organizationId]))).rows;
+  // Date pure lue en texte : `toISOString()` sur un Date local minuit décale d'un jour en
+  // Europe/Paris (CET). On vérifie la valeur stockée, pas une conversion de fuseau.
+  const periodHistory = (await mod.db.withTenant(A.organizationId, () => mod.db.query("select to_char(effective_from,'YYYY-MM-DD') as effective_from from fiscal_options_history where organization_id=$1 and field='urssaf_periodicity' order by recorded_at", [A.organizationId]))).rows;
   assert.equal(periodHistory.length, 2);
-  const lastEffective = periodHistory[1].effective_from instanceof Date ? periodHistory[1].effective_from.toISOString().slice(0, 10) : String(periodHistory[1].effective_from).slice(0, 10);
-  assert.equal(lastEffective, '2026-07-01');
+  assert.equal(String(periodHistory[1].effective_from), '2026-07-01');
 
   // Comptabilité : les options déclarées sont exposées avec la note d'éligibilité (distinct impôt/cotisations).
   const summary = (await mod.app.inject({ method: 'GET', url: `/accounting/summary?year=${new Date().getFullYear()}`, headers: auth })).json();

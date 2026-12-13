@@ -35,7 +35,9 @@ async function boot() {
 const uuid = () => crypto.randomUUID();
 async function seedAccount(mod) {
   const userId = uuid(), organizationId = uuid();
-  await mod.db.query(`insert into organizations(id,name,activity) values($1,$2,'Test bloc 4 trésorerie')`, [organizationId, `Micro ${organizationId.slice(0, 8)}`]);
+  // Identité légale complète : le garde-fou des mentions bloque l'émission d'une facture
+  // sans SIRET/SIREN. La fixture fournit une identité, jamais le produit.
+  await mod.db.query(`insert into organizations(id,name,activity,siren,siret,address,postal_code,city) values($1,$2,'Test bloc 4 trésorerie','732829320','73282932000074','1 rue du Test','75001','Paris')`, [organizationId, `Micro ${organizationId.slice(0, 8)}`]);
   await mod.db.query(`insert into users(id,email,password_hash) values($1,$2,'x')`, [userId, `b4t-${crypto.randomUUID()}@example.test`]);
   await mod.db.query(`insert into organization_members(organization_id,user_id,role) values($1,$2,'owner')`, [organizationId, userId]);
   await mod.db.withTenant(organizationId, async () => {
@@ -68,7 +70,10 @@ test('bloc4: trésorerie — potentiel/engagé/sorties séparés, reste dû exac
   let t = await treasury(authA);
   assert.equal(round2(t.potentialIn), 300, 'devis ouvert compté comme potentiel');
   assert.equal(round2(t.committedIn), 0, 'aucune créance tant que la facture n\'existe pas');
-  assert.equal(round2(t.forecastEntries), 300, 'compatibilité : entrées identifiées = potentiel + SAV');
+  // Depuis 15.4.66, le prévisionnel ferme ne compte que les devis SIGNÉS : un devis ouvert
+  // reste dans `potentialIn` et ne doit pas être compté deux fois.
+  assert.equal(round2(t.forecastEntries), 0, 'devis ouvert : aucune entrée prévisionnelle ferme');
+  assert.equal(round2(t.signedIn), 0, 'aucun devis signé à ce stade');
 
   // 2) Conversion en facture puis paiement PARTIEL (150/300) : engagé = reste dû exact (150).
   const rInv = await mod.app.inject({ method: 'POST', url: `/quotes/${q1.quoteId}/invoice`, headers: authA, payload: { reminderIntervalDays: 30, dueAt: '2027-01-31' } });

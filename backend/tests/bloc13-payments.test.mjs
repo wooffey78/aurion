@@ -87,7 +87,7 @@ async function boot() {
 const uuid = () => crypto.randomUUID();
 async function seedAccount(mod) {
   const userId = uuid(), organizationId = uuid();
-  await mod.db.query(`insert into organizations(id,name,activity) values($1,$2,'Test bloc 13')`, [organizationId, `Micro ${organizationId.slice(0, 8)}`]);
+  await mod.db.query(`insert into organizations(id,name,activity,siret) values($1,$2,'Test bloc 13','55210055400013')`, [organizationId, `Micro ${organizationId.slice(0, 8)}`]);
   await mod.db.query(`insert into users(id,email,password_hash) values($1,$2,'x')`, [userId, `bloc13-${crypto.randomUUID()}@example.test`]);
   await mod.db.query(`insert into organization_members(organization_id,user_id,role) values($1,$2,'owner')`, [organizationId, userId]);
   await mod.db.withTenant(organizationId, async () => {
@@ -172,8 +172,8 @@ test('bloc13: non opérationnel sans configuration (503 honnête), lien pour fac
   await mod.db.withTenant(A.organizationId, () => mod.db.query(
     `insert into payment_links(organization_id,invoice_id,amount_ttc,invoice_total_at_creation,provider,link_token)
      values($1,$2,80,80,'generic',$3)`, [A.organizationId, invoiceId, token2]));
-  // La facture total_ttc a changé (120 → simulé ici par un total différent du snapshot) :
-  await mod.db.withTenant(A.organizationId, () => mod.db.query('update quotes set total_ttc=150 where id=$1', [invoiceId]));
+  // La facture total_ttc (120) diffère déjà du snapshot du lien (80) : le lien doit être invalidé.
+  // Une facture émise est immuable (migration 130) : aucun UPDATE de total_ttc n'est tenté.
   const env2 = { eventId: 'evt-' + uuid(), type: 'payment.succeeded', linkToken: token2, amountPaid: 80 };
   await assert.rejects(async () => { await processPaymentWebhook(parsePaymentEnvelope(env2), env2, 'generic', A.organizationId); }, (e) => e.code === 'LINK_INVALIDATED');
   // Isolation A/B : webhook avec un tenant B ne peut pas payer le lien de A.

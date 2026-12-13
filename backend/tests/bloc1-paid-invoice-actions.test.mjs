@@ -36,7 +36,7 @@ async function boot() {
 const uuid = () => crypto.randomUUID();
 async function seedAccount(mod) {
   const userId = uuid(), organizationId = uuid();
-  await mod.db.query(`insert into organizations(id,name,activity) values($1,$2,'Test bloc 1')`, [organizationId, `Micro ${organizationId.slice(0, 8)}`]);
+  await mod.db.query(`insert into organizations(id,name,activity,siret) values($1,$2,'Test bloc 1','55210055400013')`, [organizationId, `Micro ${organizationId.slice(0, 8)}`]);
   await mod.db.query(`insert into users(id,email,password_hash) values($1,$2,'x')`, [userId, `b1-${crypto.randomUUID()}@example.test`]);
   await mod.db.query(`insert into organization_members(organization_id,user_id,role) values($1,$2,'owner')`, [organizationId, userId]);
   await mod.db.withTenant(organizationId, async () => {

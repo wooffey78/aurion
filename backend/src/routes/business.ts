@@ -439,8 +439,17 @@ async function createClientForDocument(executor:SqlExecutor,org:string,aid:strin
   );
   // 15.4.61 — le compteur de temps économisé se déclenche DÈS la création de la fiche client,
   // y compris via la création directe à l'intérieur d'un devis/facture : même démarrage
-  // automatique que POST /clients (session « running » par défaut, bornée par l'index unique
-  // 012 dont les sessions ouvertes sont refermées par l'appelant avant l'écriture).
+  // automatique que POST /clients. L'index unique 012 n'autorise qu'une session ouverte par
+  // utilisateur : les sessions encore ouvertes (running, paused, y compris exclues) sont
+  // refermées ici, avec la sémantique exacte de l'arrêt — aucune durée n'est perdue.
+  await executor.query(
+    `update client_time_sessions set
+       duration_seconds=case when status='running' then accumulated_seconds+greatest(0,extract(epoch from(now()-started_at))::int) else duration_seconds end,
+       accumulated_seconds=case when status='running' then accumulated_seconds+greatest(0,extract(epoch from(now()-started_at))::int) else accumulated_seconds end,
+       ended_at=now(),status='completed',paused_at=null
+     where organization_id=$1 and user_id=$2 and ended_at is null`,
+    [org,userId],
+  );
   await executor.query(
     `insert into client_time_sessions(id,organization_id,user_id,client_id,activity_id,manual_minutes,started_at) values($1,$2,$3,$4,$5,coalesce((select c.estimated_minutes from clients c where c.id=$4),0),now())`,
     [crypto.randomUUID(),org,userId,id,aid],
@@ -458,7 +467,7 @@ async function fiscalAlertMargins(orgId:string){
 // exercée (déclarée par l'utilisateur) et information non vérifiée (aucune source extérieure,
 // jamais déduite du SIRET). Aucune valeur n'est inventée : « inconnu » est la valeur par défaut.
 async function orgFiscalOptions(orgId:string){
-  const row=(await query('select vl_option,vl_verified,vl_effective_from,urssaf_periodicity,urssaf_periodicity_effective_from from organizations where id=$1',[orgId])).rows[0]||{};
+  const row=(await query('select vl_option,vl_verified,vl_effective_from::text as vl_effective_from,urssaf_periodicity,urssaf_periodicity_effective_from::text as urssaf_periodicity_effective_from from organizations where id=$1',[orgId])).rows[0]||{};
   const vl=String(row.vl_option||'inconnu');
   return {
     vlOption:vl,
@@ -848,7 +857,9 @@ export async function businessRoutes(app:FastifyInstance){
         emailStatus='sent';
       }
     }catch(e:any){emailStatus='failed';emailError=String(e?.message||e).slice(0,400);}
-    await query(`update accountant_invitations set email_status=$2,email_sent_at=case when $2='sent' then now() else null end,email_error=$3 where id=$1`,[inv.id,emailStatus,emailError]);
+    // Casts explicites : $2 est utilisé deux fois (colonne varchar puis comparaison texte).
+    // Sans eux, PostgreSQL 17 refuse la requête (« types incohérents déduit pour le paramètre $2 »).
+    await query(`update accountant_invitations set email_status=$2::varchar(20),email_sent_at=case when $2::text='sent' then now() else null end,email_error=$3 where id=$1`,[inv.id,emailStatus,emailError]);
     return reply.code(201).send({id:inv.id,token:inv.token,expiresAt:inv.expires_at,email,emailStatus,
       note:'Le jeton n\'est affiché que cette fois.'+(emailStatus==='sent'?' Il vient d\'être transmis par e-mail.':emailStatus==='failed'?' L\'envoi a échoué : transmettez-le manuellement.':' Connectez une messagerie pour l\'envoi automatique ; transmettez-le manuellement en attendant.')});
   });
@@ -1370,7 +1381,7 @@ query(`select q.id,q.number,q.document_type,c.name client_name,q.total_ttc,q.cre
     // Bloc 10 — tout stock initial passe par un mouvement traçable « initial » (aucune écriture
     // libre de la quantité) : la création reste atomique (insert + mouvement dans la même transaction).
     await withTransaction(async client=>{
-      await client.query(`insert into parts(id,organization_id,activity_id,name,category,model,variant,color,quality,reference,stock,selling_price,sale_coefficient_percent,notes,activity_category,unit,min_stock_threshold,storage_location) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,[id,r.auth!.organizationId,aid,b.name.trim(),b.category||null,b.model||null,b.variant||null,b.color||null,b.quality||null,b.reference||null,stock,sellingPrice,coefficient,b.notes||null,normalizeCategoryInput(b.activityCategory),b.unit?String(b.unit).slice(0,20):null,minThreshold,b.storageLocation?String(b.storageLocation).slice(0,160):null]);
+      await client.query(`insert into parts(id,organization_id,activity_id,name,category,model,variant,color,quality,reference,stock,selling_price,sale_coefficient_percent,notes,activity_category,unit,min_stock_threshold,storage_location) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,[id,r.auth!.organizationId,aid,b.name.trim(),b.category||null,b.model||null,b.variant||null,b.color||null,b.quality||null,b.reference||null,0,sellingPrice,coefficient,b.notes||null,normalizeCategoryInput(b.activityCategory),b.unit?String(b.unit).slice(0,20):null,minThreshold,b.storageLocation?String(b.storageLocation).slice(0,160):null]);
       if(stock>0)await createStockMovement(client,r.auth!.organizationId,{partId:id,type:'initial',quantity:stock,reason:'Stock initial à la création de l\'article',actorId:r.auth!.userId,opType:'part_create',opId:id});
     });
     return reply.code(201).send({id});
@@ -2169,7 +2180,9 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
         const paidAmount=Math.min(Number(payment.total_ttc||0),Number(remaining?.paid||0));
         const status=paidAmount+0.005>=Number(payment.total_ttc||0)+penalties?'paid':paidAmount>0?'partially_paid':'unpaid';
         const lastPaid=(await client.query(`select max(paid_at) last from invoice_payments where quote_id=$1 and organization_id=$2`,[id,org])).rows[0]?.last||null;
-        await client.query(`update quotes set amount_paid=$1,payment_status=$2,paid_at=case when $2='paid' then $3 else null end,status=case when $2='paid' then 'paid' when $2='unpaid' then 'issued' else status end,next_reminder_at=case when $2='paid' then null else next_reminder_at end,updated_at=now() where id=$4 and organization_id=$5`,[paidAmount,status,status==='paid'?lastPaid:id,org]);
+        // $3 est une date (dernier règlement), jamais l'identifiant de la facture : le paramètre
+        // d'un CASE est typé timestamptz même si la branche n'est pas prise.
+        await client.query(`update quotes set amount_paid=$1,payment_status=$2::varchar(20),paid_at=case when $2::text='paid' then $3::timestamptz else null end,status=case when $2::text='paid' then 'paid' when $2::text='unpaid' then 'issued' else status end,next_reminder_at=case when $2::text='paid' then null else next_reminder_at end,updated_at=now() where id=$4 and organization_id=$5`,[paidAmount,status,lastPaid,id,org]);
         // Recalcul de la ventilation des échéanciers sur les règlements restants (même logique
         // que la création : allocation chronologique du total réglé).
         const installments=(await client.query(`select id,amount_due,amount_paid from invoice_installments where quote_id=$1 and organization_id=$2 order by installment_number for update`,[id,org])).rows;
@@ -2417,7 +2430,7 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     }
     const clientId=b.clientId||null,source=['postal','intervention','free'].includes(String(b.addressSource))?String(b.addressSource):'free';let quoteId=b.quoteId||null,quoteTotal=null,quoteItems:any[]=[];
     if(quoteId){const q=(await query(`select q.id,q.client_id,q.activity_id,q.total_ttc,coalesce((select json_agg(json_build_object('label',i.label,'quantity',i.quantity,'unitPrice',i.unit_price) order by i.position) from quote_items i where i.quote_id=q.id),'[]'::json) items from quotes q where q.id=$1 and q.organization_id=$2 and q.document_type='quote'`,[quoteId,org])).rows[0];if(!q||q.client_id!==clientId)return reply.code(400).send({error:'INVALID_QUOTE'});quoteTotal=Number(q.total_ttc||0);quoteItems=Array.isArray(q.items)?q.items:[];}
-    const client=clientId?(await query('select address,intervention_address from clients where id=$1 and organization_id=$2',[clientId,org])).rows[0]:null;const resolvedAddress=source==='postal'?(client?.address||''):source==='intervention'?(client?.intervention_address||''):String(b.locationAddress||'').trim();if(source!=='free'&&!resolvedAddress)return reply.code(400).send({error:'ADDRESS_MISSING',message:'L’adresse sélectionnée n’est pas renseignée dans la fiche client.'});if(source==='free'&&!resolvedAddress)return reply.code(400).send({error:'ADDRESS_MISSING',message:'Saisissez l’adresse du rendez-vous.'});
+    const client=clientId?(await query('select address,intervention_address from clients where id=$1 and organization_id=$2',[clientId,org])).rows[0]:null;const resolvedAddress=source==='postal'?(client?.address||''):source==='intervention'?(client?.intervention_address||''):String(b.locationAddress||'').trim();if(source!=='free'&&!resolvedAddress)return reply.code(400).send({error:'ADDRESS_MISSING',message:'L’adresse sélectionnée n’est pas renseignée dans la fiche client.'});
     const x=await query('update appointments set title=coalesce($1,title),starts_at=$2,ends_at=$3,client_id=$4,quote_id=$5,address_source=$6,quote_total_ttc=$7,quote_items=$8::jsonb,location_address=$9,status=coalesce($10,status) where id=$11 and organization_id=$12 returning *',[b.title,start,end,clientId,quoteId,source,quoteTotal,JSON.stringify(quoteItems),resolvedAddress,b.status||null,id,org]);
     if(!x.rowCount)return reply.code(404).send({error:'NOT_FOUND'});
     await query("delete from notification_jobs where appointment_id=$1 and status='pending'",[id]);
@@ -2466,7 +2479,7 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     }
     const clientId=b.clientId||null,source=['postal','intervention','free'].includes(String(b.addressSource))?String(b.addressSource):'free';let quoteId=b.quoteId||null,quoteTotal=null,quoteItems:any[]=[];
     if(quoteId){const q=(await query(`select q.id,q.client_id,q.activity_id,q.total_ttc,coalesce((select json_agg(json_build_object('label',i.label,'quantity',i.quantity,'unitPrice',i.unit_price) order by i.position) from quote_items i where i.quote_id=q.id),'[]'::json) items from quotes q where q.id=$1 and q.organization_id=$2 and q.document_type='quote'`,[quoteId,org])).rows[0];if(!q||q.client_id!==clientId||q.activity_id!==aid)return reply.code(400).send({error:'INVALID_QUOTE'});quoteTotal=Number(q.total_ttc||0);quoteItems=Array.isArray(q.items)?q.items:[];}
-    const client=clientId?(await query('select address,intervention_address from clients where id=$1 and organization_id=$2',[clientId,org])).rows[0]:null;const resolvedAddress=source==='postal'?(client?.address||''):source==='intervention'?(client?.intervention_address||''):String(b.locationAddress||'').trim();if(source!=='free'&&!resolvedAddress)return reply.code(400).send({error:'ADDRESS_MISSING',message:'L’adresse sélectionnée n’est pas renseignée dans la fiche client.'});if(source==='free'&&!resolvedAddress)return reply.code(400).send({error:'ADDRESS_MISSING',message:'Saisissez l’adresse du rendez-vous.'});
+    const client=clientId?(await query('select address,intervention_address from clients where id=$1 and organization_id=$2',[clientId,org])).rows[0]:null;const resolvedAddress=source==='postal'?(client?.address||''):source==='intervention'?(client?.intervention_address||''):String(b.locationAddress||'').trim();if(source!=='free'&&!resolvedAddress)return reply.code(400).send({error:'ADDRESS_MISSING',message:'L’adresse sélectionnée n’est pas renseignée dans la fiche client.'});
     // Prompt 09 — origine déclarée de l'événement (internal par défaut ; external_import et
     // synchronized réservés aux sources réellement importées — aucune fausse origine).
     const origin=['internal','external_import','synchronized'].includes(String(b.origin))?String(b.origin):'internal';

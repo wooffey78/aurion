@@ -71,6 +71,9 @@ if (!enabled) {
     });
     assert.equal(response.statusCode, 201, response.body);
     const result = response.json();
+    // Identité légale de la fixture : sans SIRET/SIREN, l'émission d'une facture est refusée
+    // à juste titre par la porte des mentions obligatoires (aucune valeur inventée).
+    await db.query("update organizations set siren='552100554',siret='55210055400013' where id=$1", [result.organization.id]);
     createdOrganizations.add(result.organization.id);
     if (result.user?.id) createdUsers.add(result.user.id);
     return { email, password: 'Integration-Test-Password-123!', userId: result.user?.id, token: result.accessToken, organizationId: result.organization.id };

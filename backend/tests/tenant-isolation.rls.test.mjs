@@ -19,6 +19,10 @@ if (ready) db = await import(distDb);
 test.after(async () => { if (db) { await db.db.end().catch(() => {}); if (db.adminDb) await db.adminDb.end().catch(() => {}); } });
 
 const uuid = () => crypto.randomUUID();
+// PostgreSQL localise le TEXTE des erreurs (français sur certaines installations, anglais en
+// CI). On vérifie donc le code SQLSTATE : 42501 = insufficient_privilege, utilisé à la fois
+// par les violations de RLS et les refus de GRANT. Le comportement testé reste identique.
+const deniedByDatabase = (error) => error?.code === '42501';
 
 test('RLS 074 : la migration installe les politiques d’isolation sur les tables métier', { skip }, async () => {
   try {
@@ -87,7 +91,7 @@ test('RLS 074 : organisations A et B strictement isolées (lecture, écriture, s
       assert.equal(delB.rowCount, 0, 'A ne doit pouvoir supprimer aucune ligne de B');
       await assert.rejects(
         db.query('insert into clients(id,organization_id,name) values($1,$2,$3)', [uuid(), orgB, 'Infiltration']),
-        /row-level security/i,
+        deniedByDatabase,
         'A ne doit pas pouvoir créer une ligne au nom de B'
       );
       // La modification de SES propres lignes reste possible (non-régression).
@@ -123,7 +127,7 @@ test('RLS 074 : sans contexte tenant, les tables protégées échouent fermé', 
     assert.equal(quotes.rows[0].n, 0, 'sans contexte, aucun devis lisible');
     await assert.rejects(
       db.query('insert into clients(id,organization_id,name) values($1,$2,$3)', [uuid(), org, 'Sans contexte']),
-      /row-level security/i,
+      deniedByDatabase,
       'sans contexte, aucune insertion possible même avec un organization_id valide'
     );
   } finally {
@@ -178,7 +182,7 @@ test('RLS 074 : le pool d’administration journalisé accède explicitement aux
     const after = await db.adminQuery("select count(*)::int n from platform_admin_access_log where operation='rls.test'");
     assert.equal(after.rows[0].n, 1, 'chaque accès administratif doit être journalisé');
     // Le rôle applicatif, lui, ne peut pas écrire dans le journal.
-    await assert.rejects(db.query("insert into platform_admin_access_log(operation) values('usurpation')"), /permission denied/i, 'le rôle applicatif ne doit pas pouvoir écrire le journal');
+    await assert.rejects(db.query("insert into platform_admin_access_log(operation) values('usurpation')"), deniedByDatabase, 'le rôle applicatif ne doit pas pouvoir écrire le journal');
   } finally {
     await db.adminQuery('delete from platform_admin_access_log where operation=$1', ['rls.test']).catch(() => {});
     await db.adminQuery('delete from organizations where id=$1', [org]).catch(() => {});

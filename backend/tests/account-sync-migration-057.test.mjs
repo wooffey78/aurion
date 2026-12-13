@@ -51,6 +51,9 @@ test('057 : INSERT sur les tables user_id et DELETE organisation', { skip: !inte
       revision = next;
     };
     await c.query("INSERT INTO user_drafts(organization_id,user_id,payload) VALUES($1,$2,'{}'::jsonb)", [org,user]); await assertBumped();
+    // L'administrateur doit être autorisé par la liste (migration 127) : la ligne est créée
+    // dans la même transaction et disparaît au ROLLBACK.
+    await c.query("INSERT INTO platform_admin_allowlist(email) VALUES('sync-test-057@example.invalid') ON CONFLICT (email) DO NOTHING");
     await c.query('INSERT INTO platform_admins(user_id) VALUES($1)', [user]);
     const invite = (await c.query("INSERT INTO admin_guest_invites(invited_by,email,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 day') RETURNING id", [user,'guest-057@example.invalid','a'.repeat(64)])).rows[0].id;
     await c.query('INSERT INTO users(id,email,password_hash) VALUES($1,$2,$3)', [guest,'guest-057@example.invalid','not-a-real-password-hash']);

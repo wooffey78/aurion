@@ -162,6 +162,12 @@ test('bloc8: catégorie par ligne et par document + ventilation comptable sans d
   const B = await seedAccount(mod);
   const auth = { authorization: `Bearer ${A.token}` };
   const authB = { authorization: `Bearer ${B.token}` };
+  // Le versement libératoire n'est estimé QUE s'il est déclaré « oui » (jamais deviné).
+  // La fixture déclare donc l'option pour vérifier la ventilation séparée cotisations / impôt.
+  await mod.db.withTenant(A.organizationId, () => mod.db.query(
+    "update organizations set vl_option='oui',vl_verified=true,vl_effective_from='2026-01-01' where id=$1",
+    [A.organizationId],
+  ));
   const actA = (await mod.app.inject({ method: 'GET', url: '/activities', headers: auth })).json();
   const activityIdA = actA[0].id;
 

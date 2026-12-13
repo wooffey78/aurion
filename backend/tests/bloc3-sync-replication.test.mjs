@@ -67,7 +67,7 @@ test('bloc3: instantané paginé, isolation A/B, curseur, delta et tombstone, mi
   const reg = await mod.app.inject({ method: 'GET', url: '/sync/registry', headers: authA });
   assert.equal(reg.statusCode, 200);
   const regBody = reg.json();
-  assert.equal(regBody.schemaVersion, 3); // v3 : complétude Bloc 2 (086) — v2 : quote_items, journal, e-reporting (085)
+  assert.equal(regBody.schemaVersion, 4); // v4 : stock, réservations, achats, tâches, demandes comptable (095-102) — v3 : complétude Bloc 2 (086)
   assert.ok(regBody.entities.includes('clients'));
   assert.ok(!regBody.entities.includes('mail_accounts'), 'mail_accounts (secrets) jamais répliqué');
   assert.ok(!regBody.entities.includes('document_number_sequences'), 'numérotation réglementaire serveur jamais répliquée');

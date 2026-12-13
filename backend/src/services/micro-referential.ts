@@ -230,7 +230,7 @@ export function splitByCategory(lines: SplitLine[], docCategory: string | null |
 export async function categoryAccounting(orgId: string, activityId: string | null, year: number, client?: { query: (sql: string, params?: unknown[]) => Promise<any> }) {
   const ex = client ?? { query };
   const versions = await loadReferentialVersions(ex);
-  const orgRow = (await ex.query('select revenue_basis,vl_option,vl_effective_from from organizations where id=$1', [orgId])).rows[0] || {};
+  const orgRow = (await ex.query('select revenue_basis,vl_option,vl_effective_from::text as vl_effective_from from organizations where id=$1', [orgId])).rows[0] || {};
   // Base « encaissé » (Damien) : le CA, les cotisations et les seuils portent sur les
   // règlements datés, jamais sur la seule émission de la facture.
   if (String(orgRow.revenue_basis || 'billed') === 'collected') {

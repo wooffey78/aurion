@@ -228,8 +228,11 @@ test('intégration 15.4.48 — stock traçable, périodes clôturées, correctio
   // 5) Facture + règlement + verrou de période + correction auditée.
   const client = await mod.app.inject({ method: 'POST', url: '/clients', headers: authA, payload: { name: 'Client test', activityId: aid } });
   const clientId = client.json().id || client.json().clientId;
-  const invoice = await mod.app.inject({ method: 'POST', url: '/quotes', headers: authA, payload: { type: 'invoice', clientId, items: [{ label: 'Prestation', quantity: 1, unitPrice: 100 }], activityId: aid } });
+  const invoice = await mod.app.inject({ method: 'POST', url: '/quotes', headers: authA, payload: { documentType: 'invoice', intervention: 'Prestation', clientId, totalTtc: 100, vatRate: 0, dueAt: new Date().toISOString().slice(0, 10), items: [{ label: 'Prestation', quantity: 1, unitPrice: 100 }], activityId: aid } });
+  assert.ok([200, 201].includes(invoice.statusCode), `facture créée : ${invoice.body}`);
   const invoiceId = invoice.json().id;
+  // Facture réellement envoyée au client : condition du déclencheur « facture en retard ».
+  await mod.db.withTenant(A.organizationId, () => mod.db.query('update quotes set sent_at=now() where id=$1', [invoiceId]));
   const payment = await mod.app.inject({ method: 'POST', url: `/invoices/${invoiceId}/payments`, headers: authA, payload: { amount: 100, paymentMethod: 'cash' } });
   assert.ok([200, 201].includes(payment.statusCode), payment.body);
   const paymentId = payment.json().id;

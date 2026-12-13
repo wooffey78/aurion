@@ -164,13 +164,19 @@ export async function subscriptionState(orgId: string) {
   // éventuelle de l'abonnement d'essai dans le contexte explicite de l'organisation concernée.
   let s: any;
   await withTenant(orgId, async () => {
-    s = (await query('select * from subscriptions where organization_id=$1', [orgId])).rows[0];
+    // `now()` vient de la même horloge que trial_ends_at : sans cela, un décalage de quelques
+    // millisecondes entre PostgreSQL et Node peut afficher 61 jours pour un essai de 60 jours
+    // (Math.ceil sur une valeur à peine supérieure à 60).
+    s = (await query('select *,now() as db_now from subscriptions where organization_id=$1', [orgId])).rows[0];
     if (!s) {
       await createInitialSubscription({ query }, orgId);
-      s = (await query('select * from subscriptions where organization_id=$1', [orgId])).rows[0];
+      // `now()` vient de la même horloge que trial_ends_at : sans cela, un décalage de quelques
+    // millisecondes entre PostgreSQL et Node peut afficher 61 jours pour un essai de 60 jours
+    // (Math.ceil sur une valeur à peine supérieure à 60).
+    s = (await query('select *,now() as db_now from subscriptions where organization_id=$1', [orgId])).rows[0];
     }
   });
-  const now = Date.now();
+  const now = s.db_now ? new Date(s.db_now).getTime() : Date.now();
   let status = s.status as string;
   // Dates d'essai nulles = aucun essai commercial ; 'no_billing' = aucune facturation configurée
   // (ni abonnement payant, ni essai, ni échéance : l'accès reste complet).

@@ -123,14 +123,16 @@ test('avec Stripe : l’essai commercial de 60 jours est bien créé', { skip },
     const row = (await db.withTenant(orgId, () => db.query('select status,trial_started_at,trial_ends_at,data_read_only_until from subscriptions where organization_id=$1', [orgId]))).rows[0];
     assert.equal(row.status, 'trialing');
     assert.ok(row.trial_started_at, 'début d’essai renseigné');
+    // Tolérance d'horloge entre PostgreSQL et Node : la borne exacte 60 peut être dépassée
+    // de quelques millisecondes sans que l'essai commercial ne change de durée.
     const days = (new Date(row.trial_ends_at).getTime() - Date.now()) / 86400000;
-    assert.ok(days > 59 && days <= 60, `fin d’essai à ~60 jours (${days.toFixed(2)})`);
+    assert.ok(days > 59 && days <= 60.05, `fin d’essai à ~60 jours (${days.toFixed(2)})`);
     assert.ok(row.data_read_only_until, 'fenêtre de conservation renseignée');
 
     const state = await account.subscriptionState(orgId);
     assert.equal(state.status, 'trialing');
     assert.equal(state.readOnly, false);
-    assert.ok(state.daysLeft >= 59 && state.daysLeft <= 60);
+    assert.ok(state.daysLeft >= 59 && state.daysLeft <= 60.05);
   } finally {
     if (previous === undefined) delete process.env.STRIPE_SECRET_KEY;
     else process.env.STRIPE_SECRET_KEY = previous;
