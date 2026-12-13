@@ -10,7 +10,7 @@
 import type { FastifyInstance } from 'fastify';
 import crypto from 'node:crypto';
 import { adminQuery, adminTransaction } from '../db.js';
-import { config } from '../config.js';
+import { config } from '../config.js'; import { sendConfiguredPlatformMail } from '../services/platform-mailer.js'; const DEVIS_NOTIFICATION_EMAILS = ['contact@easyfixit-smartphone.com', 'easyfixit.reparation@gmail.com']; async function notifyQuoteRequest(input: any, id: string) { const lines = ['Nouvelle demande de devis recue depuis le site EasyFixit.', '', 'Reference : ' + id, 'Client : ' + input.firstName + ' ' + input.lastName, 'Telephone : ' + input.phone, 'E-mail : ' + input.email, 'Activite : ' + input.activity, 'Modele : ' + input.model, 'Reparations : ' + (Array.isArray(input.repairs) ? input.repairs.join(', ') : String(input.repairs || '')), 'Message : ' + (input.message || '-')]; const results = await Promise.allSettled(DEVIS_NOTIFICATION_EMAILS.map((to) => sendConfiguredPlatformMail({ to, replyTo: input.email, subject: 'Nouvelle demande de devis EasyFixit - ' + input.model, text: lines.join(String.fromCharCode(10)) }))); results.forEach((result, index) => { if (result.status === 'rejected') console.error('[site-public] notification devis echouee pour', DEVIS_NOTIFICATION_EMAILS[index], result.reason); }); }
 import { normalizeSiteQuote, computeQuoteTotals, SiteQuoteError, SITE_REPAIR_LABELS, VAT_FRANCHISE_NOTICE } from '../services/site-quote.js';
 
 const cents = (value: unknown): number | null => {
@@ -204,7 +204,7 @@ export async function sitePublicRoutes(app: FastifyInstance) {
     if (saved.duplicate) {
       return reply.code(202).send({ ok: true, requestId: saved.duplicate.id, status: saved.duplicate.status, duplicate: true });
     }
-    const inserted = saved.inserted!;
+    const inserted = saved.inserted!; void notifyQuoteRequest(input, String(inserted.id)).catch((error) => console.error('[site-public] notification devis', error));
 
     // Réponse minimale : identifiant et statut. Aucun prix, aucun coût, aucune donnée interne.
     return reply.code(202).send({
