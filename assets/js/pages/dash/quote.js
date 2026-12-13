@@ -406,7 +406,7 @@ export async function bind(){
       // réutilisation, jamais de fusion automatique) ; la fiche est créée avec le document
       // dans la même transaction serveur (annulation = aucune création partielle).
       let submitClientId=$('#qclient').value, submitNewClient=null;
-      if(submitClientId==='__new__'){
+      if((submitClientId==='__new__'||(!submitClientId&&document.querySelector('#nc-name')?.value.trim()))){
         const nc=readNewClient();
         if(!nc.name)throw new Error('Indiquez le nom du nouveau client.');
         let matches=[];
