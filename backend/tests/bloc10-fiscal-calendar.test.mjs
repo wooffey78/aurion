@@ -22,6 +22,7 @@ test('bloc10: unitaire — seuils 2026 officiels, jours fériés, report au jour
   // Seuils 2026 vérifiés le 14 novembre 2026 (economie.gouv.fr / service-public / impots.gouv).
   assert.equal(fc.THRESHOLDS_2026.sale, 203100);
   assert.equal(fc.THRESHOLDS_2026.services, 83600);
+  assert.equal(fc.THRESHOLDS_2026.mixedGlobal, 203100);
   assert.equal(fc.THRESHOLDS_2026.vatSaleBase, 85000);
   assert.equal(fc.THRESHOLDS_2026.vatServicesBase, 37500);
   assert.equal(fc.THRESHOLDS_2026.vatSaleMajorated, 93500);
@@ -57,6 +58,10 @@ test('bloc10: unitaire — seuils 2026 officiels, jours fériés, report au jour
   const services = statuses.find(s => s.kind === 'services');
   assert.deepEqual(services.alertLevels.map(a => a.percent), [80, 90, 100]);
   assert.match(services.message, /aucune modification automatique|Aucun chiffre/);
+  const global = statuses.find(s => s.kind === 'mixed_global');
+  assert.equal(global.threshold, 203100);
+  assert.equal(global.caHt, 280000);
+  assert.deepEqual(global.alertLevels.map(a => a.percent), [80, 90, 100]);
   // Marge à 100 % franchie → message renvoyant vers l'URSSAF/l'expert-comptable, jamais un refus.
   const vatServices = statuses.find(s => s.kind === 'vat_services');
   assert.equal(vatServices.threshold, 37500);

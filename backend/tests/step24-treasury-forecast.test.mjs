@@ -22,7 +22,7 @@ test('trésorerie : potentiel/engagé/sorties séparés, reste dû des factures 
   assert.match(treasuryRoute, /committedOut/);
   assert.match(treasuryRoute, /committedNet/);
   assert.match(treasuryRoute, /savTotal/);
-  assert.match(treasuryRoute, /aucun module d/);
+  assert.match(treasuryRoute, /avoirs émis déduits des montants dus/);
   assert.match(treasuryView, /Créances restantes \(engagé\)/);
   // 15.4.66 — le potentiel ne contient plus que les devis NON signés ; les devis signés
   // (acceptés par le client) entrent dans les entrées prévues et sont affichés à part.

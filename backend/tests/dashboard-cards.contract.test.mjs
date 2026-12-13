@@ -15,8 +15,26 @@ test('Accueil : encarts Clients, Devis en cours et Entrées prévues supprimés 
   // Les deux indicateurs conservés restent exacts.
   assert.match(ui, /Rendez-vous à venir/);
   assert.match(ui, /new Date\(a\.starts_at\)>now/);
-  assert.match(ui, /Encaissements HT du mois/);
-  assert.match(ui, /paiements reçus, majorations comprises/);
+  assert.match(ui, /Encaissé TTC ce mois/);
+  assert.match(ui, /paymentsTtcMonth/);
+  assert.match(ui, /data-recent-kind="\$\{q\.document_type==='invoice'\?'invoices':'quotes'\}"/);
+  assert.match(ui, /aria-expanded="true"/);
+  assert.match(ui, /retry-dashboard-documents/);
+  assert.match(ui, /paymentsTtcMonth/);
+});
+
+test('Les documents récents utilisent les routes PDF protégées et les erreurs de chargement restent visibles', () => {
+  const ui = read('../../assets/js/pages/dash/other.js');
+  const core = read('../../assets/js/pages/dash/core.js');
+  const docs = read('../../backend/src/routes/documents.ts');
+  const shell = read('../../assets/js/pages/dashboard.js');
+  assert.match(ui, /data-recent-kind="\$\{q\.document_type==='invoice'\?'invoices':'quotes'\}"/);
+  assert.match(ui, /openDoc\(btn\.dataset\.recentKind,btn\.dataset\.recentDoc,'pdf','view'\)/);
+  assert.match(core, /documents\/\$\{kind\}\/\$\{id\}\.\$\{ext\}/);
+  assert.match(docs, /app\.get\('\/documents\/quotes\/:id\.pdf'/);
+  assert.match(docs, /app\.get\('\/documents\/invoices\/:id\.pdf'/);
+  assert.match(shell, /function viewDataNotice\(id\)/);
+  assert.match(shell, /id="retry-current-data"/);
 });
 
 test('Accueil et trésorerie présentent les prévisions comme scénario et flux engagés distincts', () => {

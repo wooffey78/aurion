@@ -57,12 +57,11 @@ export async function paymentRoutes(app: FastifyInstance) {
   payPrivate.post('/invoices/:id/payment-link', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (r, reply) => {
     const id = String((r.params as any).id), org = r.auth!.organizationId;
     if (!paymentsConfigured()) return reply.code(503).send({ error: 'PAY_NOT_CONFIGURED', message: 'Paiement en ligne non opérationnel : aucun prestataire connecté (décision D3 en attente). Aucun lien fictif n\u2019est généré.' });
-    const q = (await query(`select q.id,q.number,q.total_ttc,q.amount_paid,q.payment_status from quotes q where q.id=$1 and q.organization_id=$2 and q.document_type='invoice'`, [id, org])).rows[0];
+    const q = (await query(`select q.id,q.number,q.total_ttc,q.amount_paid,q.payment_status,aurion_invoice_amount_due(q.id) amount_due from quotes q where q.id=$1 and q.organization_id=$2 and q.document_type='invoice'`, [id, org])).rows[0];
     if (!q) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Facture introuvable.' });
     // Un lien est généré pour une facture ÉMISE — jamais pour un brouillon.
     if (q.payment_status === 'draft') return reply.code(400).send({ error: 'DRAFT_NOT_EMITTABLE', message: 'Ce document est un brouillon : émettez la facture avant de générer un lien de paiement.' });
-    const penaltyRow = (await query('select coalesce(sum(penalty_amount),0) total from invoice_reminders where quote_id=$1', [id])).rows[0];
-    const due = Math.max(0, Math.round((Number(q.total_ttc) + Number(penaltyRow?.total || 0) - Number(q.amount_paid || 0)) * 100) / 100);
+    const due = Math.max(0, Math.round(Number(q.amount_due || 0) * 100) / 100);
     if (due <= 0) return reply.code(409).send({ error: 'ALREADY_PAID', message: 'Cette facture est déjà réglée.' });
     const adapter = resolvePayAdapter(config.AURION_PAY_PROVIDER)!;
     let link;

@@ -100,7 +100,7 @@ services:
           name: aurion-postgres-test-2
           property: connectionString
       - key: AURION_RUNTIME_DB_ROLE
-        sync: false
+        value: aurion_runtime
       - key: JWT_SECRET
         generateValue: true
       - key: AURION_ENCRYPTION_KEY

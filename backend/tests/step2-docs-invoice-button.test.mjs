@@ -23,14 +23,15 @@ test('étape 2: Devis & factures propose Nouvelle facture',()=>{
   assert.doesNotMatch(quote,/toast\(documentType===/);
   assert.match(route,/const documentType=b\.documentType==='invoice'\?'invoice':'quote'/);
   assert.match(route,/nextNumber\(org,documentType==='invoice'\?'FAC':'DEV'\)/);
-  assert.match(route,/status=documentType==='invoice'\?'issued':'draft'/);
+  assert.match(route,/const status='draft'/);
+  assert.match(route,/if\(documentType==='invoice'\)await clientDb\.query\("update quotes set status='issued'/);
   assert.doesNotMatch(route,/INVOICE_FROM_QUOTE_ONLY/);
 });
 
-test('étape 2: modification de factures reste disponible',()=>{
-  assert.match(docs,/edit-doc" data-id="\$\{q\.id\}/);
-  assert.match(docs,/S\.editing=get\(b\.dataset\.id\)/);
-  assert.match(docs,/S\.documentType=S\.editing\.document_type==='invoice'\?'invoice':'quote'/);
+test('étape 2: seuls les brouillons de facture restent modifiables',()=>{
+  assert.match(docs,/editableDoc\(q\)\?`<button[^`]*edit-doc/);
+  assert.match(docs,/const editableDoc=q=>[\s\S]*String\(q\.status\|\|''\)\.toLowerCase\(\)==='draft'/);
+  assert.match(route,/DOCUMENT_LOCKED.*Ce document est émis et immuable/s);
 });
 
 console.log('step2 invoice button: OK');

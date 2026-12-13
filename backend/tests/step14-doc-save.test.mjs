@@ -22,7 +22,9 @@ test('étape 6 : devis et factures utilisent le même endpoint de sauvegarde ave
   assert.match(quote,/documentKind==='invoice'\?'Enregistrer la facture':'Enregistrer le devis'/);
   assert.match(route,/const documentType=b\.documentType==='invoice'\?'invoice':'quote'/);
   assert.match(route,/nextNumber\(org,documentType==='invoice'\?'FAC':'DEV'\)/);
-  assert.match(route,/status=documentType==='invoice'\?'issued':'draft'/);
+  // La facture est insérée en brouillon puis émise après les lignes et snapshots.
+  assert.match(route,/const status='draft'/);
+  assert.match(route,/if\(documentType==='invoice'\)await clientDb\.query\("update quotes set status='issued'/);
 });
 
 test('étape 6 : insertion SQL devis/facture aligne colonnes et paramètres (60 depuis le bloc 8 : catégories d\'activité)',()=>{

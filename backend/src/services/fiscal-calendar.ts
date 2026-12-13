@@ -18,7 +18,7 @@
 //    reportée au prochain jour ouvré.
 import { query } from '../db.js';
 
-export interface ThresholdRef { version: string; verifiedOn: string; source: string; sale: number; services: number; vatSaleBase: number; vatServicesBase: number; vatSaleMajorated: number; vatServicesMajorated: number }
+export interface ThresholdRef { version: string; verifiedOn: string; source: string; sale: number; services: number; mixedGlobal: number; vatSaleBase: number; vatServicesBase: number; vatSaleMajorated: number; vatServicesMajorated: number }
 
 export const THRESHOLDS_2026: ThresholdRef = {
   version: '2026',
@@ -26,6 +26,7 @@ export const THRESHOLDS_2026: ThresholdRef = {
   source: 'economie.gouv.fr (seuils micro 2026) · entreprendre.service-public.gouv.fr / impots.gouv.fr (franchise TVA)',
   sale: 203100,
   services: 83600,
+  mixedGlobal: 203100,
   vatSaleBase: 85000,
   vatServicesBase: 37500,
   vatSaleMajorated: 93500,
@@ -113,7 +114,7 @@ export function urssafDeadlines(year: number, periodicity: Periodicity | null): 
 export type MicroCategoryForThreshold = 'vente' | 'services';
 
 export interface ThresholdStatus {
-  kind: MicroCategoryForThreshold | 'vat_sale' | 'vat_services';
+  kind: MicroCategoryForThreshold | 'mixed_global' | 'vat_sale' | 'vat_services';
   label: string;
   caHt: number;
   threshold: number;
@@ -171,6 +172,23 @@ export function thresholdStatuses(
         : `${Math.round(vatRatio * 1000) / 10} % du seuil TVA ${vatBase} € (majoré ${vatMajorated} €).`,
     });
   }
+  const sales = Math.max(0, Number(caByCategory.find(c => c.kind === 'vente')?.caHt || 0));
+  const services = Math.max(0, Number(caByCategory.find(c => c.kind === 'services')?.caHt || 0));
+  const combined = Math.round((sales + services) * 100) / 100;
+  const mixedGlobal = Number(ref.mixedGlobal || ref.sale);
+  const globalRatio = mixedGlobal > 0 ? combined / mixedGlobal : 0;
+  const globalPct = Math.round(globalRatio * 1000) / 10;
+  rows.push({
+    kind: 'mixed_global', label: 'Activité mixte · plafond global EI', caHt: combined,
+    threshold: mixedGlobal, ratio: Math.round(globalRatio * 1000) / 1000,
+    alertLevels: levels.filter(level => globalRatio >= level).map(level => ({
+      level: Math.round(level * 100), percent: Math.round(level * 100),
+      message: `Seuil global ${Math.round(level * 100)} % atteint (${Math.round(combined)} € / ${mixedGlobal} €) pour l'entreprise individuelle.`,
+    })),
+    message: globalRatio >= 1
+      ? `Plafond global de ${mixedGlobal} € atteint ou dépassé (${globalPct} %). Vérifiez les conséquences applicables auprès de l'URSSAF ou de votre expert-comptable.`
+      : `${globalPct} % du plafond global EI de ${mixedGlobal} € (référentiel ${ref.version}).`,
+  });
   return rows;
 }
 
@@ -239,11 +257,13 @@ export function thresholdsFromRow(row: { effective_from?: unknown; source?: unkn
   if (parsed.some(v => v === null)) return null;
   const iso = (d: unknown) => d instanceof Date ? d.toISOString().slice(0, 10) : String(d ?? '').slice(0, 10);
   const [sale, services, vatSaleBase, vatServicesBase, vatSaleMajorated, vatServicesMajorated] = parsed as number[];
+  const mixedGlobalValue = Number(values.mixedGlobal);
   return {
     version: iso(row.effective_from),
     verifiedOn: iso(row.verified_on),
     source: String(row.source ?? ''),
-    sale, services, vatSaleBase, vatServicesBase, vatSaleMajorated, vatServicesMajorated,
+    sale, services, mixedGlobal:Number.isFinite(mixedGlobalValue)&&mixedGlobalValue>0?mixedGlobalValue:sale,
+    vatSaleBase, vatServicesBase, vatSaleMajorated, vatServicesMajorated,
   };
 }
 

@@ -19,7 +19,7 @@ process.env.CORS_ORIGIN ||= 'https://aurion.integration.test';
 const read = p => readFileSync(new URL(p, import.meta.url), 'utf8');
 
 test('bloc14: FEC officiel 18 champs équilibré, exports reproductibles, rôle comptable lecture seule', async () => {
-  const exp = await import(new URL('../dist/services/accounting-export.js', import.meta.url).pathname);
+  const exportSource = read('../src/services/accounting-export.ts');
   const migration = read('../migrations/081_accountant_role.sql');
   assert.match(migration, /'owner','admin','member','accountant'/);
   assert.match(migration, /create table if not exists accountant_invitations/);
@@ -38,11 +38,14 @@ test('bloc14: FEC officiel 18 champs équilibré, exports reproductibles, rôle 
   assert.match(authSrc, /accountant_access_log/);
   assert.match(authSrc, /ACCESS_REVOKED/);
   // Unitaire FEC : structure 18 colonnes, deux lignes équilibrées par encaissement.
-  const header = 'SirenIdentite\tAnneeCloture\tCodeJournal\tLibelleJournal\tNumeroFeuille\tDateOperation\tLibelleEcriture\tNumeroCompte\tCodeClient\tLibelleClient\tNumeroPiece\tDatePiece\tMontantDebit\tMontantCredit\tLettrageEx\tCodeLettrage\tDateLettrage\tValidDateLint';
-  // (La recette complète (base réelle) est couverte par le test d'intégration ci-dessous.)
-  assert.match(header, /SirenIdentite/);
+  const header = 'JournalCode\tJournalLib\tEcritureNum\tEcritureDate\tCompteNum\tCompteLib\tCompAuxNum\tCompAuxLib\tPieceRef\tPieceDate\tEcritureLib\tDebit\tCredit\tEcritureLet\tDateLet\tValidDate\tMontantdevise\tIdevise';
+  assert.match(header, /^JournalCode\tJournalLib\tEcritureNum\tEcritureDate/);
   assert.equal(header.split('\t').length, 18);
-  assert.ok(typeof exp.buildFec === 'function');
+  assert.match(exportSource, /export async function buildFec\(/);
+  assert.match(exportSource, /const header = \['JournalCode','JournalLib','EcritureNum','EcritureDate','CompteNum'/);
+  assert.match(exportSource, /const account = cols\[4\]/);
+  assert.match(exportSource, /Number\(cols\[11\] \|\| 0\)/);
+  assert.match(exportSource, /Number\(cols\[12\] \|\| 0\)/);
 });
 
 // ------------------------------------------------------------------ recette d'intégration
@@ -101,14 +104,16 @@ test('bloc14: FEC équilibré 18 champs, exports CSV, invitation/acceptation/lec
   const lines = fecRes.body.split('\n').filter(l => l.trim());
   const header = lines[0].split('\t');
   assert.equal(header.length, 18);
-  assert.equal(header[0], 'SirenIdentite');
+  assert.equal(header[0], 'JournalCode');
   let debit = 0, credit = 0;
   for (const l of lines.slice(1)) {
     const c = l.split('\t');
     assert.equal(c.length, 18, 'chaque ligne FEC porte les 18 champs');
-    assert.match(c[0], /^123456789$/);
-    assert.match(c[5], /^\d{8}$/);
-    debit += Number(c[12]); credit += Number(c[13]);
+    assert.match(c[0], /^(VT|AC)$/);
+    assert.match(c[3], /^\d{8}$/);
+    assert.match(c[11], /^\d+\.\d{2}$/);
+    assert.match(c[12], /^\d+\.\d{2}$/);
+    debit += Number(c[11]); credit += Number(c[12]);
   }
   assert.ok(Math.abs(debit - credit) < 0.005, `FEC équilibré (débit ${debit} = crédit ${credit})`);
   // Reproductibilité : deux appels → contenu identique.

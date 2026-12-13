@@ -34,11 +34,12 @@ test('routes de décision : transactionnelles, verrouillées, refus déterminist
   assert.match(b, /await releaseQuoteReservations\(client,org,id,'Document annulé'\)/);
 });
 
-test('immuabilité : une facture AVEC règlements n\u2019est plus modifiable ; la facture envoyée non réglée reste éditable (fonctionnalité step14 conservée)', () => {
+test('immuabilité : toute facture émise et tout avoir émis sont immuables', () => {
   const b = read('../src/routes/business.ts');
-  assert.match(b, /if\(cur\.document_type==='invoice'&&cur\.payment_status!=='unpaid'\)\{\s*return reply\.code\(409\)\.send\(\{error:'DOCUMENT_LOCKED'/);
+  assert.match(b, /DOCUMENT_LOCKED.*Ce document est émis et immuable/s);
+  assert.match(b, /DOCUMENT_IMMUTABLE.*Un document émis ne peut pas être supprimé/s);
   const step14 = read('step14-invoice-independent-edit.test.mjs');
-  assert.match(step14, /Le bouton Modifier doit être disponible pour tous les documents/);
+  assert.match(step14, /Toute facture émise est immuable dès l.émission/);
 });
 
 test('expiration automatique : devis ouverts seulement, créés à partir de la 15.4.49 (aucun état rétroactif), historisée', () => {

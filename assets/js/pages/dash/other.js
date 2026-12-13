@@ -97,7 +97,10 @@ function bindForecastFixedCosts(root, prefix, documents=S.quotes, activity=activ
 // ------------------------------------------------------------------ accueil
 export const home={view(){
   const p=prof(),inv=S.quotes.filter(q=>q.document_type==='invoice'),now=new Date();
-  const revenue=Number(S.dashboardCounters?.forecast?.monthHt??inv.filter(q=>q.payment_status==='paid').filter(q=>{const d=new Date(q.created_at);return d.getMonth()===now.getMonth()&&d.getFullYear()===now.getFullYear()}).reduce((s,q)=>s+Number(q.total_ht||0),0));
+  const revenue=Number(S.dashboardCounters?.paymentsTtcMonth||0);
+  const revenueLabel=S.loadErrors?.dashboardSummary?'—':money(revenue);
+  const summaryNotice=S.loadErrors?.dashboardSummary?`<div class="notice warn-notice" role="status"><b>Indicateurs temporairement indisponibles.</b><p>${e(S.loadErrors.dashboardSummary.message||'La dernière actualisation a échoué.')}</p><button type="button" class="btn secondary small" id="retry-dashboard-summary">Réessayer</button></div>`:'';
+  const quotesNotice=S.loadErrors?.quotes?`<div class="notice warn-notice" role="status"><b>${S.loadErrors.quotes.offline?'Copie locale affichée':'Documents indisponibles pour le moment'}</b><p>${e(S.loadErrors.quotes.message)}</p><button type="button" class="btn secondary small" id="retry-dashboard-documents">Réessayer</button></div>`:'';
   const trial=Number(S.dashboardCounters?.trialDaysLeft||0);
   const trialAlert=trial>0&&trial<=7?`<div class="notice warn-notice trial-alert">⏳ Votre essai se termine dans <b>${trial} jour${trial>1?'s':''}</b>. <button class="btn primary small" data-go="account">S’abonner</button> <button class="btn secondary small" id="trial-download">Télécharger mes données</button></div>`:'';
   // 15.4.56 (consigne éditeur) : l'encart « Configuration et paramètres » disparaît une fois la
@@ -112,9 +115,11 @@ export const home={view(){
   const emailRow=pendingEmails>0?`<div class="list-row journal-yellow" id="journal-emails-pending"><div><b>E-mails en attente d’envoi (${pendingEmails})</b><small>Boîte d’envoi Aurion : les documents dont l’e-mail n’a pas pu partir immédiatement. Ils partent seuls dès que la messagerie redevient opérationnelle — ou immédiatement via « Envoyer ».</small><div class="button-row"><button type="button" class="btn primary small" id="journal-send-emails">Envoyer</button></div></div><span>✉️</span></div>`:'';
   return`<div class="page-head"><div><span class="eyebrow">ACTIVITÉ ACTIVE</span><h1>${e(p.title||active()?.name||'Activité')}</h1><p>${e(active()?.description||'Pilotez cette activité avec un espace de travail adapté à ses prestations.')}</p></div><div class="button-row"><button class="btn primary" data-go="quote">+ Nouveau devis</button><button class="btn secondary" data-go="clients">+ Nouveau client</button></div></div>${configPanel}<section class="panel journal-board"><div class="section-title"><h2>Journal de bord</h2></div><div class="list" role="region" aria-label="Journal de bord">${emailRow}${(S.dashboardCounters?.journal||[]).map(i=>`<div class="list-row journal-${e(i.severity||'yellow')} ${i.isRead?'journal-read':''}"><div><b>${e(i.title)}</b><small>${e(i.detail||'')}</small><div class="journal-links">${i.action==='settings'?'<button class="link-btn" data-go="settings">Configurer maintenant</button>':''}${i.persisted&&i.internalPath?`<a class="link-btn" href="#${e(String(i.internalPath).replace(/^\//,''))}">${String(i.eventType||'').startsWith('cloud_')?'Ouvrir les paramètres de stockage':'Reprendre l’étape'}</a>`:''}</div>${i.persisted?`<div class="journal-actions"><span class="journal-state">${i.isRead?'Lu':'Nouvelle information'}</span><div class="journal-action-links"><button type="button" class="link-btn journal-read-action" data-journal-id="${e(i.journalId)}" data-read="${i.isRead?'false':'true'}">${i.isRead?'Marquer non lu':'Marquer lu'}</button><button type="button" class="link-btn journal-resolve-action" data-journal-id="${e(i.journalId)}">${String(i.eventType||'').startsWith('fiscal_deadline')?'Supprimer l’alerte':'Résoudre'}</button></div></div>`:''}</div><span>${i.severity==='red'?'🔴':i.severity==='yellow'?'🟡':i.severity==='green'?'✅':'ℹ️'}</span></div>`).join('')||(emailRow?'':'<p class="muted">Aucune action urgente ou en attente.</p>')}</div></section>${trialAlert}
   ${Number(S.dashboardCounters?.fourthReminderCount||0)>0?'<div class="notice warn-notice">⚠ Une 4e relance est nécessaire pour une facture impayée. <button class="link-btn" data-go="invoices">Ouvrir Devis & factures</button></div>':''}
-  <div class="home-kpi-row"><div class="metrics"><article><span>Encaissements HT du mois</span><b id="home-month-revenue">${money(revenue)}</b><small>paiements reçus, majorations comprises</small></article><article><span>Rendez-vous à venir</span><b id="home-rdv">${Number(S.dashboardCounters?.upcomingAppointments??S.appointments.filter(a=>new Date(a.starts_at)>now&&!['canceled','cancelled','deleted','completed'].includes(String(a.status||'').toLowerCase())).length)}</b><small>hors rendez-vous passés ou annulés</small></article></div>
+  <div id="home-summary-error">${summaryNotice}</div><div class="home-kpi-row"><div class="metrics"><article><span>Encaissé TTC ce mois</span><b id="home-month-revenue">${revenueLabel}</b><small id="home-month-revenue-detail">Paiements reçus à leur date d’encaissement · remboursements du mois : ${money(S.dashboardCounters?.refundsTtcMonth||0)}</small></article><article><span>Rendez-vous à venir</span><b id="home-rdv">${Number(S.dashboardCounters?.upcomingAppointments??S.appointments.filter(a=>new Date(a.starts_at)>now&&!['canceled','cancelled','deleted','completed'].includes(String(a.status||'').toLowerCase())).length)}</b><small>hors rendez-vous passés ou annulés</small></article></div>
   <section class="quick-grid"><button class="action-card" data-go="support"><strong>?</strong><span>Tickets</span><small id="home-tickets-caption">${Number(S.dashboardCounters?.tickets||0)} ticket(s) non traité(s)</small></button></section></div><div id="home-forecast-root"></div><details class="panel compact-details" id="time-saved-panel"><summary><span>Temps économisé avec Aurion</span><small>4 indicateurs — cliquez pour ouvrir</small></summary><div class="section-title"><h2>Temps économisé avec Aurion</h2><button class="btn secondary small" id="reset-time-metrics">Remettre à zéro</button></div><div class="metrics"><article><span>Temps manuel estimé</span><b id="tm-manual">${Number(S.timeMetrics?.manualMinutes||0).toFixed(0)} min</b><small>Estimation fixe de chaque client consulté, comptée une seule fois</small></article><article><span>Temps réel avec Aurion</span><b id="tm-actual">${Number(S.timeMetrics?.actualMinutes||0).toFixed(0)} min</b><small>Durée cumulée des sessions terminées</small></article><article><span>Temps économisé</span><b id="tm-saved">${Number(S.timeMetrics?.savedMinutes||0).toFixed(0)} min</b><small>Manuel − réel</small></article><article><span>Moyenne économisée</span><b id="tm-average">${Number(S.timeMetrics?.averageSavedMinutes||0).toFixed(1)} min</b><small>Par session terminée</small></article></div></details>
-  <section class="panel"><div class="section-title"><h2>Derniers documents</h2><button class="link-btn" data-go="invoices">Tout voir</button></div><div class="doc-groups">${(()=>{const invoices=S.quotes.filter(q=>q.document_type==='invoice').slice(0,5),quotes=S.quotes.filter(q=>q.document_type!=='invoice').slice(0,5);const rows=list=>list.map(q=>`<button type="button" class="list-row doc-recent" data-recent-doc="${e(q.id)}" data-recent-kind="${q.document_type==='invoice'?'invoice':'quote'}" aria-label="Consulter le PDF du document ${e(q.number)}"><div><b>${e(q.number)}</b><small>${e(q.client_name||'Client')} · ${new Date(q.created_at).toLocaleDateString('fr-FR')}</small></div><span class="doc-recent-side"><strong>${money(q.total_ttc)}</strong><small>Consulter →</small></span></button>`).join('')||'<p class="muted">Aucun document.</p>';return`<div class="doc-group"><button type="button" class="doc-group-toggle" data-doc-group="factures" aria-expanded="false">Factures <span class="pill">${invoices.length}</span><small class="doc-group-caret">▾</small></button><div class="doc-group-list" hidden>${rows(invoices)}</div></div><div class="doc-group"><button type="button" class="doc-group-toggle" data-doc-group="devis" aria-expanded="false">Devis <span class="pill">${quotes.length}</span><small class="doc-group-caret">▾</small></button><div class="doc-group-list" hidden>${rows(quotes)}</div></div>`})()}</div></section>`},async bind(){
+  <section class="panel"><div class="section-title"><h2>Derniers documents</h2><button class="link-btn" data-go="invoices">Tout voir</button></div>${quotesNotice}<div class="doc-groups">${(()=>{const invoices=S.quotes.filter(q=>q.document_type==='invoice').slice(0,5),quotes=S.quotes.filter(q=>q.document_type==='quote').slice(0,5);const rows=list=>list.map(q=>`<button type="button" class="list-row doc-recent" data-recent-doc="${e(q.id)}" data-recent-kind="${q.document_type==='invoice'?'invoices':'quotes'}" aria-label="Consulter le PDF du document ${e(q.number)}"><div><b>${e(q.number)}</b><small>${e(q.client_name||'Client')} · ${new Date(q.created_at).toLocaleDateString('fr-FR')}</small></div><span class="doc-recent-side"><strong>${money(q.total_ttc)}</strong><small>Ouvrir le PDF →</small></span></button>`).join('')||'<p class="muted">Aucun document.</p>';return`<div class="doc-group"><button type="button" class="doc-group-toggle" data-doc-group="factures" aria-expanded="true">Factures <span class="pill">${invoices.length}</span><small class="doc-group-caret">▴</small></button><div class="doc-group-list">${rows(invoices)}</div></div><div class="doc-group"><button type="button" class="doc-group-toggle" data-doc-group="devis" aria-expanded="true">Devis <span class="pill">${quotes.length}</span><small class="doc-group-caret">▴</small></button><div class="doc-group-list">${rows(quotes)}</div></div>`})()}</div></section>`},async bind(){
+document.querySelector('#retry-dashboard-documents')?.addEventListener('click',()=>hooks.refresh('home',{navigation:true}));
+document.querySelector('#retry-dashboard-summary')?.addEventListener('click',()=>hooks.refresh('home',{navigation:true}));
 document.querySelector('#trial-download')?.addEventListener('click',()=>api.downloadAll().catch(x=>toast(x.message,'error')));
 // 15.4.50 — Analyse visuelle de l'accueil : données réelles des documents, représentation au choix.
 {
@@ -140,9 +145,7 @@ document.querySelectorAll('[data-horizon-toggle]').forEach(btn=>btn.addEventList
   btn.textContent=showChart?'Tableau':'Graphique';
   btn.setAttribute('aria-pressed',String(showChart));
 }));
-// 15.4.67 — « Derniers documents » : factures et devis regroupés, sous-menus dépliables au clic.
-// V2 — « Derniers documents » : chaque ligne ouvre directement le PDF du devis ou de la facture
-// dans la visionneuse intégrée, sans passer par la page Documents.
+// Les lignes récentes ouvrent le PDF authentifié; les groupes sont visibles au premier affichage.
 document.querySelectorAll('[data-recent-doc]').forEach(btn=>btn.addEventListener('click',()=>openDoc(btn.dataset.recentKind,btn.dataset.recentDoc,'pdf','view')));
 // 15.4.67 — « Derniers documents » : factures et devis regroupés, sous-menus dépliables au clic.
 document.querySelectorAll('.doc-group-toggle').forEach(btn=>btn.addEventListener('click',()=>{
@@ -328,19 +331,20 @@ const TEMPLATE_STYLES=[
 
 export const templates={view(){
  const ch=S.templateChoices||{quote:'aurion-classic',invoice:'aurion-classic'};
- const selectedId=ch.quote===ch.invoice&&TEMPLATE_STYLES.some(([id])=>id===ch.quote)?ch.quote:(TEMPLATE_STYLES.some(([id])=>id===ch.quote)?ch.quote:'aurion-classic');
+ const savedLot=S.templateChoices&&ch.quote===ch.invoice&&TEMPLATE_STYLES.some(([id])=>id===ch.quote)?ch.quote:null;
+ const selectedId=savedLot||(TEMPLATE_STYLES.some(([id])=>id===ch.quote)?ch.quote:'aurion-classic');
  const start=Math.max(0,TEMPLATE_STYLES.findIndex(([id])=>id===selectedId));
- const pair=id=>`<span class="template-half"><img src="./assets/templates/previews/quote-${id}.png" alt="" loading="lazy" draggable="false"><i>Devis</i></span><span class="template-half"><img src="./assets/templates/previews/invoice-${id}.png" alt="" loading="lazy" draggable="false"><i>Facture</i></span>`;
- const cards=TEMPLATE_STYLES.map(([id,n,d],i)=>`<article class="template-card${id===selectedId?' selected':''}" data-style="${id}" data-name="${e(n)}" data-desc="${e(d)}" data-index="${i}" tabindex="0" role="button" aria-label="Lot ${i+1} sur ${TEMPLATE_STYLES.length} — ${e(n)} : devis et facture"><span class="template-face"><span class="template-pair">${pair(id)}</span></span><span class="template-back" aria-hidden="true"><span class="template-pair">${pair(id)}</span></span><span class="template-index">${String(i+1).padStart(2,'0')}</span><span class="template-ribbon"><b>${e(n)}</b><i>${id===selectedId?'Lot utilisé':''}</i></span></article>`).join('');
+ const choiceStatus=S.loadErrors?.templateChoices?`Le modèle enregistré n’a pas pu être vérifié. <button type="button" class="link-btn" id="retry-template-choices">Réessayer</button>`:S.templateChoices?'Le modèle choisi est appliqué aux prochains devis et factures.':'Chargement du modèle enregistré…';
+ const pair=id=>{const styleName=e(TEMPLATE_STYLES.find(([style])=>style===id)?.[1]||id);return`<span class="template-half"><img src="./assets/templates/previews/quote-${id}.png" alt="Aperçu du devis ${styleName}" loading="lazy" draggable="false"><i>Devis</i></span><span class="template-half"><img src="./assets/templates/previews/invoice-${id}.png" alt="Aperçu de la facture ${styleName}" loading="lazy" draggable="false"><i>Facture</i></span>`};
+ const cards=TEMPLATE_STYLES.map(([id,n,d],i)=>`<article class="template-slide${id===savedLot?' selected':''}" data-style="${id}" data-name="${e(n)}" data-desc="${e(d)}" data-index="${i}" aria-hidden="${i===start?'false':'true'}"${i===start?'':' hidden'}><div class="template-pair">${pair(id)}</div><div class="template-slide-copy"><span class="eyebrow">MODÈLE ${String(i+1).padStart(2,'0')} / ${TEMPLATE_STYLES.length}${id===savedLot?' · UTILISÉ':''}</span><h3>${e(n)}</h3><p>${e(d)}</p><p class="help">Un style cohérent pour les devis et les factures à venir.</p><div class="button-row"><button type="button" class="btn secondary" data-template-preview="${id}">Aperçu PDF</button><button type="button" class="btn primary" data-template-use="${id}">Utiliser ce modèle</button></div></div></article>`).join('');
  return `<div class="page-head"><div><span class="eyebrow">BIBLIOTHÈQUE</span><h1>Modèles de documents</h1><p>${TEMPLATE_STYLES.length} modèles natifs Aurion, présentés par lot : chaque carte réunit le <b>devis</b> et la <b>facture</b> du même modèle. Le choix du lot s'applique aux deux documents et à toutes les fiches PDF (client, fournisseur, produit), pour une identité visuelle unique.</p></div></div>
- <section class="panel stack"><div class="section-title"><div><h2>Lot devis + facture</h2><span class="pill">${TEMPLATE_STYLES.length} modèles numérotés</span></div><p class="template-counter" aria-live="polite">Lot <b id="template-current">${start+1}</b> / ${TEMPLATE_STYLES.length} · <span id="template-current-name">${e(TEMPLATE_STYLES[start][1])}</span><small id="template-turns">Tour 1</small></p></div>
- <p class="help">Cliquez sur l'anneau ou les flèches pour le faire tourner — les cartes du fond tournent derrière. Cliquez sur la carte de face pour l'aperçu taille réelle du devis et de la facture, puis validez le lot.</p>
- <div class="template-carousel" data-carousel="lot" data-start="${start}"><button type="button" class="template-carousel-arrow" data-carousel-dir="-1" aria-label="Lot précédent">‹</button><div class="template-stage"><div class="template-ring" role="group" aria-label="Anneau 3D des lots devis et facture">${cards}</div></div><button type="button" class="template-carousel-arrow" data-carousel-dir="1" aria-label="Lot suivant">›</button><p class="template-hint">Chaque carte numérotée présente le devis (haut) et la facture (bas) du même modèle. Un tour complet ramène au lot de départ : le compteur affiche « Tour 2 ».</p></div>
- <p id="template-choice-status" class="help">Le lot choisi est appliqué aux prochains devis, factures et fiches PDF ; il peut être modifié à tout moment.</p></section>`},
+ <section class="panel stack"><div class="section-title"><div><h2>Choisir un modèle</h2><span class="pill">${TEMPLATE_STYLES.length} modèles disponibles</span></div><p class="template-counter" aria-live="polite">Modèle <b id="template-current">${start+1}</b> / ${TEMPLATE_STYLES.length} · <span id="template-current-name">${e(TEMPLATE_STYLES[start][1])}</span></p></div>
+ <p class="help">Parcourez les modèles avec les flèches, les touches gauche/droite ou un balayage sur mobile. Comparez les aperçus du devis et de la facture, puis ouvrez le PDF ou appliquez votre choix.</p>
+ <div class="template-carousel" data-carousel="lot" data-start="${start}"><button type="button" class="template-carousel-arrow" data-carousel-dir="-1" aria-label="Modèle précédent">‹</button><div class="template-stage" tabindex="0" role="region" aria-label="Sélection des modèles de devis et de facture">${cards}</div><button type="button" class="template-carousel-arrow" data-carousel-dir="1" aria-label="Modèle suivant">›</button><div class="template-pagination" role="group" aria-label="Accès direct à un modèle">${TEMPLATE_STYLES.map(([id,n],i)=>`<button type="button" data-carousel-index="${i}" aria-label="Afficher le modèle ${i+1} : ${e(n)}" aria-pressed="${i===start}">${String(i+1).padStart(2,'0')}</button>`).join('')}</div></div>
+ <p id="template-choice-status" class="help">${choiceStatus}</p></section>`},
  async bind(){
-  // V2 — anneau 3D unique : un lot = un devis + une facture. La sélection enregistre les DEUX
-  // styles côté serveur ; l'aperçu montre les deux PDF réels côte à côte. Le compteur est mis à
-  // jour à chaque rotation (numéro de lot, nom, nombre de tours).
+  // Les choix et aperçus utilisent les fichiers PDF réels du modèle; les flèches, le clavier
+  // et les balayages tactiles partagent le même état.
   const carousels=[...document.querySelectorAll('[data-carousel]')];
   const applyTemplateChoice=async(style,name)=>{
     try{S.templateChoices=await api.saveDocumentTemplateChoices({quote:style,invoice:style});toast(`Lot « ${name} » enregistré : appliqué aux prochains devis, factures et fiches PDF.`,'success');hooks.show('templates')}
@@ -356,57 +360,37 @@ export const templates={view(){
     document.addEventListener('keydown',onKey);
     back.querySelector('.template-modal-validate').addEventListener('click',()=>{back.remove();applyTemplateChoice(style,name)});
   };
-  const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const resizers=[];
   carousels.forEach(carousel=>{
-    const ring=carousel.querySelector('.template-ring'),stage=carousel.querySelector('.template-stage');
-    if(!ring||!stage)return;
-    const cards=[...ring.querySelectorAll('.template-card')],N=cards.length,STEP=360/N;
-    const start=Number(carousel.dataset.start||0);
-    let angle=-start*STEP; // le lot actif démarre face avant.
-    const counter=document.querySelector('#template-current'),nameEl=document.querySelector('#template-current-name'),turnsEl=document.querySelector('#template-turns');
-    const layout=()=>{
-      const w=stage.clientWidth||360;
-      const cardW=parseFloat(getComputedStyle(cards[0]).width)||210;
-      const rz=Math.max(150,Math.min(600,w*0.54));
-      const mag=1600/(1600-(rz+36));
-      const rx=Math.max(70,Math.min(470,((cardW*1.05+cardW*0.94*0.707)*mag/2+40)/0.707));
-      cards.forEach(card=>{
-        const i=Number(card.dataset.index);
-        const rel=((i*STEP+angle)%360+360)%360; // 0° = face avant.
-        const front=rel===0;
-        const a=i*STEP+angle;
-        const rad=a*Math.PI/180;
-        const boost=front?36:0;
-        const sc=front?1.05:(rel<=45||rel>=315?0.94:(rel<=90||rel>=270?0.88:0.82));
-        card.style.transform=`translate3d(${(rx*Math.sin(rad)).toFixed(1)}px,0,${(rz*Math.cos(rad)+boost).toFixed(1)}px) rotateY(${a.toFixed(2)}deg) scale(${sc})`;
-        card.classList.toggle('is-front',front);
-        card.style.filter=front?'none':`brightness(${(1-Math.min(rel,360-rel)/180*0.5).toFixed(3)})`;
-      });
-      ring.style.transition=reducedMotion?'none':'';
-      const frontIndex=((Math.round(-angle/STEP)%N)+N)%N;
-      if(counter)counter.textContent=String(frontIndex+1);
-      if(nameEl)nameEl.textContent=cards[frontIndex]?.dataset.name||'';
-      if(turnsEl)turnsEl.textContent=`Tour ${Math.floor((Math.abs(angle)+start*STEP)/360)+1}`;
+    const stage=carousel.querySelector('.template-stage');
+    if(!stage)return;
+    const slides=[...stage.querySelectorAll('.template-slide')],N=slides.length;
+    if(!N)return;
+    const dots=[...carousel.querySelectorAll('[data-carousel-index]')];
+    const counter=carousel.querySelector('#template-current'),nameEl=carousel.querySelector('#template-current-name');
+    let index=Math.min(N-1,Math.max(0,Number(carousel.dataset.start||0)));
+    const render=()=>{
+      slides.forEach((slide,i)=>{slide.hidden=i!==index;slide.setAttribute('aria-hidden',String(i!==index));});
+      if(counter)counter.textContent=String(index+1);
+      if(nameEl)nameEl.textContent=slides[index]?.dataset.name||'';
+      dots.forEach((dot,i)=>dot.setAttribute('aria-pressed',String(i===index)));
     };
-    const rotate=dir=>{angle+=dir*STEP;layout()};
-    carousel.querySelectorAll('.template-carousel-arrow').forEach(btn=>btn.addEventListener('click',()=>rotate(Number(btn.dataset.carouselDir||1))));
-    cards.forEach(card=>{
-      const act=()=>{
-        const i=Number(card.dataset.index);
-        const rel=((i*STEP+angle)%360+360)%360;
-        if(rel===0){openTemplatePreview(card.dataset.style,card.dataset.name,card.dataset.desc);return;}
-        let diff=Math.round(rel/STEP);if(diff>N/2)diff-=N;
-        angle-=diff*STEP;layout();
-      };
-      card.addEventListener('click',act);
-      card.addEventListener('keydown',ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();act()}});
+    const move=delta=>{index=(index+delta+N)%N;render()};
+    carousel.querySelectorAll('.template-carousel-arrow').forEach(btn=>btn.addEventListener('click',()=>move(Number(btn.dataset.carouselDir||1))));
+    dots.forEach(dot=>dot.addEventListener('click',()=>{index=Number(dot.dataset.carouselIndex)||0;render()}));
+    stage.addEventListener('keydown',event=>{if(event.key==='ArrowRight'){event.preventDefault();move(1)}else if(event.key==='ArrowLeft'){event.preventDefault();move(-1)}else if(event.key==='Home'){event.preventDefault();index=0;render()}else if(event.key==='End'){event.preventDefault();index=N-1;render()}});
+    let pointerX=null;
+    stage.addEventListener('pointerdown',event=>{if(event.isPrimary)pointerX=event.clientX;});
+    stage.addEventListener('pointerup',event=>{if(pointerX===null)return;const delta=event.clientX-pointerX;pointerX=null;if(Math.abs(delta)>48)move(delta<0?1:-1);});
+    stage.addEventListener('pointercancel',()=>{pointerX=null;});
+    slides.forEach(slide=>{
+      slide.querySelector('[data-template-preview]')?.addEventListener('click',()=>openTemplatePreview(slide.dataset.style,slide.dataset.name,slide.dataset.desc));
+      slide.querySelector('[data-template-use]')?.addEventListener('click',()=>applyTemplateChoice(slide.dataset.style,slide.dataset.name));
     });
-    layout();
-    resizers.push(layout);
+    render();
   });
-  window.addEventListener('resize',()=>resizers.forEach(f=>f()));
-  if(!S.templateChoices){try{S.templateChoices=await api.documentTemplateChoices();if(S.view==='templates')hooks.show('templates')}catch{}}
+  const loadTemplateChoices=async()=>{try{S.templateChoices=await api.documentTemplateChoices();delete S.loadErrors.templateChoices;if(S.view==='templates')hooks.show('templates')}catch(x){S.loadErrors.templateChoices={message:x?.message||'Impossible de charger le modèle enregistré.'};const status=document.querySelector('#template-choice-status');if(status)status.innerHTML=`Le modèle enregistré n’a pas pu être vérifié. ${e(S.loadErrors.templateChoices.message)} <button type="button" class="link-btn" id="retry-template-choices">Réessayer</button>`;status?.querySelector('#retry-template-choices')?.addEventListener('click',loadTemplateChoices);}};
+  document.querySelector('#retry-template-choices')?.addEventListener('click',loadTemplateChoices);
+  if(!S.templateChoices)await loadTemplateChoices();
  }};
 
 export const treasury={

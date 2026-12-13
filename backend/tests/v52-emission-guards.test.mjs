@@ -51,7 +51,8 @@ test('contrat — porte des mentions branchée à l\u2019émission : 422 avant t
   assert.ok(order > 0 && tx > order, 'le contrôle de mentions doit précéder la transaction d\u2019émission');
   assert.match(business, /MENTIONS_INCOMPLETES/);
   assert.match(business, /mentionsSnapshot=JSON\.stringify\(invoiceMentions\)/);
-  assert.match(business, /update quotes set mentions_snapshot=\$1::jsonb/);
+  // Le snapshot est écrit dans l'UPDATE de conversion : la facture émise est immuable (migration 130).
+  assert.match(business, /mentions_snapshot=\$8::jsonb/);
   // Grandfathering documenté : aucun re-contrôle rétroactif.
   assert.match(business, /PROMPT C2/);
 });
@@ -62,7 +63,7 @@ test('contrat — garde-fou de dérive recalculé côté serveur : 422 si dériv
   assert.match(business, /detectDeviation\(quoteRubrics,invoiceRubrics\)/);
   assert.match(business, /deviationJustification/);
   // Persistance auditable (migration 119) dans la transaction d'émission.
-  assert.match(business, /deviation_justified_at=now\(\)/);
+  assert.match(business, /deviation_justified_at=case when \$9 is not null then now\(\)/);
   const m119 = readFileSync(new URL('../migrations/119_deviation_justification.sql', import.meta.url), 'utf8');
   assert.match(m119, /deviation_justification text null/);
   assert.match(m119, /deviation_rubrics jsonb null/);

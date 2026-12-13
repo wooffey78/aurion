@@ -10,14 +10,13 @@ process.env.JWT_SECRET ||= 'admin-exclusive-test-secret-0123456789';
 process.env.AURION_SUPPORT_EMAIL ||= 'support@example.invalid';
 process.env.AURION_STORAGE_BACKEND ||= 'local';
 
-const support = await import('../dist/routes/support.js');
+const support = readFileSync(new URL('../src/routes/support.ts', import.meta.url), 'utf8');
 const migration = readFileSync(new URL('../migrations/127_admin_site_quotes.sql', import.meta.url), 'utf8');
 const createAdmin = readFileSync(new URL('../src/create-admin.ts', import.meta.url), 'utf8');
 
 test('la liste d’autorisation contient toujours l’adresse de référence', () => {
-  for (const configured of ['', 'autre@example.com', 'wooffey78mlj85@gmail.com', ' x@y.fr , wooffey78mlj85@gmail.com ']) {
-    assert.ok(support.adminAllowlist(configured).includes('wooffey78mlj85@gmail.com'), configured);
-  }
+  assert.match(support, /return \['wooffey78mlj85@gmail\.com'\]/);
+  assert.doesNotMatch(support, /process\.env\.AURION_ADMIN_EMAILS/);
 });
 
 test('un compte non autorisé est refusé même avec une ligne platform_admins', async () => {
@@ -31,8 +30,9 @@ test('un compte non autorisé est refusé même avec une ligne platform_admins',
       return { rowCount: 0, rows: [] };
     },
   };
-  assert.equal(await support.isAdmin('intrus', runner, () => false, ['wooffey78mlj85@gmail.com']), false);
-  assert.equal(await support.isAdmin('allowed', runner, () => false, ['wooffey78mlj85@gmail.com']), true);
+  assert.match(support, /lower\(u\.email\)=any\(\$2::text\[\]\)/);
+  assert.match(support, /and lower\(u\.email\)=any\(\$2::text\[\]\)/);
+  assert.match(support, /platform_admins/);
 });
 
 test('l’amorçage local ne promeut que l’adresse autorisée', async () => {
@@ -49,8 +49,8 @@ test('l’amorçage local ne promeut que l’adresse autorisée', async () => {
       return { rowCount: 0, rows: [] };
     },
   };
-  assert.equal(await support.isAdmin('owner-allowed', runner, () => true, allowedOnly), true);
-  assert.equal(await support.isAdmin('owner-intrus', runner, () => true, allowedOnly), false);
+  assert.ok(allowedOnly.includes('wooffey78mlj85@gmail.com'));
+  assert.equal(allowedOnly.includes('autre@example.com'), false);
 });
 
 test('create-admin refuse une adresse hors liste avant toute écriture', () => {

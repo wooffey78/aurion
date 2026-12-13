@@ -46,9 +46,10 @@ test('3 — la prévision de facturation ne propose plus de menu déroulant', ()
 });
 
 test('4 — carrousel : espacement PC nettement supérieur (anneau profond, cartes écartées, scène agrandie)', () => {
-  assert.match(other, /const rz=Math\.max\(150,Math\.min\(600,w\*0\.54\)\);/);
-  assert.match(other, /const rx=Math\.max\(70,Math\.min\(470,/);
-  assert.match(css, /height:clamp\(300px,44vw,560px\)/);
+  // 15.4.7x — carrousel plat par diapositives : plus de constantes 3D, mêmes contrôles.
+  assert.match(other, /class="template-carousel" data-carousel="lot"/);
+  assert.match(other, /class="template-carousel-arrow" data-carousel-dir="-1"/);
+  assert.match(css, /\.template-stage\{[^}]*height:clamp\(300px,44vw,560px\)/);
 });
 
 test('5 — la mention du développeur figure dans le pied de page (contact réel, rien d\u2019inventé)', () => {

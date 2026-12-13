@@ -23,7 +23,7 @@ test('Etape 20: la sidebar expose un accès direct et fiable à Fournisseurs', (
 });
 
 test('Fournisseurs affiche une erreur de chargement et permet de réessayer', () => {
-  assert.match(dashboard, /S\.suppliersError=x\?\.message/);
+  assert.match(dashboard, /S\.suppliersError=message/);
   assert.match(suppliers, /class="error supplier-load-error" role="alert"/);
   assert.match(suppliers, /id="retry-suppliers"/);
   assert.match(suppliers, /hooks\.refresh\('suppliers'\)/);

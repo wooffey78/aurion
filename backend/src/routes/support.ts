@@ -49,14 +49,10 @@ type QueryRunner={query:(q:string,v?:any[])=>Promise<any>};
 
 /**
  * Liste d'autorisation des administrateurs. Un seul compte est prévu :
- * wooffey78mlj85@gmail.com. La variable AURION_ADMIN_EMAILS permet de la compléter
- * explicitement, mais elle ne peut jamais retirer l'adresse de référence.
+ * wooffey78mlj85@gmail.com. Aucune variable d'environnement ne peut élargir cette liste.
  */
-export function adminAllowlist(configured:string=config.AURION_ADMIN_EMAILS){
- const fixed='wooffey78mlj85@gmail.com';
- const values=String(configured||'').split(',').map(value=>value.trim().toLowerCase()).filter(Boolean);
- if(!values.includes(fixed))values.unshift(fixed);
- return [...new Set(values)];
+export function adminAllowlist(_configured?:string){
+ return ['wooffey78mlj85@gmail.com'];
 }
 
 export async function isAdmin(

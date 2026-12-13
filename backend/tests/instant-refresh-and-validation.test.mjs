@@ -35,6 +35,6 @@ test('le moteur de tableau de bord expose la prévision et son historique',()=>{
   assert.doesNotMatch(other,/forecast-history/);
   // 15.4.67 — bascule tableau ⇄ graphique au simple clic sur le bouton dédié.
   assert.match(other,/data-horizon-toggle="1"/);
-  // 15.4.62 — les compteurs backend (projection HT) restent affichés via S.dashboardCounters.
-  assert.match(other,/S\.dashboardCounters\?\.forecast/);
+  // La prévision est chargée dans son conteneur dédié de l'accueil.
+  assert.match(other,/id="home-forecast-root"/);
 });

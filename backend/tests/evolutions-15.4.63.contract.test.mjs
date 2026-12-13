@@ -57,12 +57,9 @@ test('4 — barre supérieure : simple lien « Mon compte » au design Aurion (1
 });
 
 test('5 — modèles : cartes plus petites, écarts garantis, scène élargie, anti-sauts', () => {
-  // cartes rétrécies
-  assert.match(css, /width:clamp\(150px,38vw,205px\);height:calc\(clamp\(150px,38vw,205px\)\*1\.414\)/);
-  // écart réel garanti entre la carte de face et ses voisines (demi-largeurs projetées + 40px)
-  assert.match(other, /const rx=Math\.max\(70,Math\.min\(470,\(\(cardW\*1\.05\+cardW\*0\.94\*0\.707\)\*mag\/2\+40\)\/0\.707\)\);/);
-  // anneau plus profond et scène élargie
-  assert.match(other, /const rz=Math\.max\(150,Math\.min\(600,w\*0\.54\)\);/);
+  // 15.4.7x — carrousel plat par diapositives, une seule carte affichée à la fois.
+  assert.match(other, /data-carousel-index=/);
+  assert.match(other, /slide\.hidden=i!==index/);
   assert.match(css, /height:clamp\(300px,44vw,560px\)/);
   // anti-sauts : dimensions réservées pour les aperçus
   assert.match(css, /\.template-face img,\.template-back img\{width:100%;height:100%;object-fit:cover/);

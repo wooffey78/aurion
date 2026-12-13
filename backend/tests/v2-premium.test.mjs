@@ -77,7 +77,7 @@ test('carrousel : 20 lots numérotés, devis + facture ensemble, compteur de tou
   assert.equal([...other.matchAll(/\['aurion-[a-z]+',/g)].length, 20);
   assert.match(other, /String\(i\+1\)\.padStart\(2,'0'\)/);
   assert.match(other, /id="template-current"/);
-  assert.match(other, /id="template-turns"/);
+  assert.match(other, /data-carousel-index="\$\{i\}"/);
   assert.match(other, /saveDocumentTemplateChoices\(\{quote:style,invoice:style\}\)/);
 });
 

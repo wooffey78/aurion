@@ -59,7 +59,7 @@ test('P0-8 — sans lignes de cotisation, le taux URSSAF de l’activité sert d
 });
 
 test('P0-10 / P0-12 — migration 130 : deux activités, cotisations et prix EasyWeb non écrasé', () => {
-  const migration = read('backend/migrations/130_audit_p0_p2.sql');
+  const migration = read('backend/migrations/131_audit_p0_p2.sql');
   assert.match(migration, /'easyfixit'/);
   assert.match(migration, /'easyweb'/);
   assert.match(migration, /activity_contributions/);
