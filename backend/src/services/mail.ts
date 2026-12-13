@@ -4,6 +4,7 @@ import { AurionError } from './errors.js';
 import { encryptSecret, decryptSecret } from './secrets.js';
 import { connection, gmailSend, googleOAuthSetupStatus } from './google.js';
 import { companyDisplayName } from './company.js';
+import { config } from '../config.js';
 
 export type Security = 'ssl' | 'starttls' | 'none';
 export interface MailSettings { email: string; password: string; host: string; port: number; security: Security; username?: string; fromName?: string }
@@ -97,12 +98,28 @@ export async function saveSettings(orgId: string, s: MailSettings, provider: str
 
 export async function deleteSettings(orgId: string) { await query('delete from mail_accounts where organization_id=$1', [orgId]); }
 
+export function platformMailSettings(): MailSettings | null {
+  if (!config.PLATFORM_SMTP_HOST) return null;
+  return normalizeSettings({
+    email: config.PLATFORM_SMTP_FROM || config.PLATFORM_SMTP_USER,
+    password: config.PLATFORM_SMTP_PASS,
+    username: config.PLATFORM_SMTP_USER || config.PLATFORM_SMTP_FROM,
+    host: config.PLATFORM_SMTP_HOST,
+    port: config.PLATFORM_SMTP_PORT,
+    security: config.PLATFORM_SMTP_SECURITY,
+    provider: 'custom',
+    fromName: config.MAIL_FROM_NAME || 'Aurion',
+  });
+}
+
 export async function mailStatus(orgId: string) {
   const r = await query('select provider,email,username,smtp_host,smtp_port,security,from_name,verified_at from mail_accounts where organization_id=$1', [orgId]);
   const a = r.rows[0];
   const g = await connection(orgId).catch(() => null);
+  const platform = !!config.PLATFORM_SMTP_HOST;
   return {
-    configured: !!a || !!g, method: a ? 'smtp' : g ? 'google' : null,
+    configured: !!a || !!g || platform, method: a ? 'smtp' : g ? 'google' : platform ? 'platform' : null,
+    platformConfigured: platform,
     account: a ? { provider: a.provider, email: a.email, username: a.username || a.email, host: a.smtp_host, port: a.smtp_port, security: a.security, fromName: a.from_name, verifiedAt: a.verified_at } : null,
     google: { ...googleOAuthSetupStatus(), connected: !!g, email: g?.row?.google_email || null },
   };
@@ -112,7 +129,7 @@ export async function mailConfigured(orgId: string) { return (await mailStatus(o
 
 export interface OrgMail { to: string; subject: string; text: string; html?: string; attachments?: { filename: string; content: Buffer; contentType?: string; cid?: string }[]; icalEvent?: { method: string; content: string; filename?: string } }
 
-/** Envoi unique pour toute l'application : messagerie de l'entreprise, sinon compte Google OAuth. */
+/** Envoi unique : messagerie entreprise, sinon Google OAuth, sinon SMTP plateforme Render. */
 export async function sendOrgMail(orgId: string, mail: OrgMail) {
   const s = await loadSettings(orgId);
   if (s) { await sendWithSettings({ ...s, fromName: s.fromName || await companyDisplayName(orgId) }, mail as any); return { via: 'smtp' as const }; }
@@ -120,6 +137,11 @@ export async function sendOrgMail(orgId: string, mail: OrgMail) {
   if (g && !mail.icalEvent) {
     await gmailSend(orgId, mail.to, mail.subject, mail.text, mail.attachments, mail.html);
     return { via: 'google' as const };
+  }
+  const platform = platformMailSettings();
+  if (platform) {
+    await sendWithSettings({ ...platform, fromName: await companyDisplayName(orgId).catch(() => platform.fromName) }, mail as any);
+    return { via: 'platform' as const };
   }
   throw new AurionError('MAIL_NOT_CONFIGURED', 'La messagerie n’est pas configurée. Ouvrez Paramètres → Messagerie & agenda pour renseigner votre adresse e-mail (une seule fois).');
 }

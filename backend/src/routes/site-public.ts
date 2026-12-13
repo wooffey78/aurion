@@ -22,12 +22,29 @@ const cents = (value: unknown): number | null => {
 /** Canal public actif pour une activité. Un canal inactif ou absent ne sert aucune donnée. */
 async function activeChannel(activity: string) {
   const orgFilter = config.AURION_SITE_ORGANIZATION_ID || null;
+  // Priorité au filtre Render, puis repli strict sur l'organisation déclarée de
+  // Damien (SIRET ou compte administrateur) : un UUID Render périmé ne doit plus
+  // rompre le canal public alors que le canal actif existe en base.
   return (await adminQuery(
     `select c.id,c.organization_id,c.activity_id,c.code,c.label,c.public_origin,c.contact_email,c.contact_phone,
             a.name as activity_name,a.vat_rate,a.vat_regime
-     from site_channels c join activities a on a.id=c.activity_id and a.organization_id=c.organization_id
-     where c.code=$1 and c.active=true and ($2::uuid is null or c.organization_id=$2::uuid)
-     order by c.created_at limit 1`,
+     from site_channels c
+     join activities a on a.id=c.activity_id and a.organization_id=c.organization_id
+     join organizations o on o.id=c.organization_id
+     where c.code=$1 and c.active=true
+       and (
+         ($2::uuid is not null and c.organization_id=$2::uuid)
+         or o.siret in ('88848569500033','888 485 695 00033')
+         or o.siren='888485695'
+         or exists (
+           select 1 from organization_members m join users u on u.id=m.user_id
+            where m.organization_id=c.organization_id and lower(u.email)='wooffey78mlj85@gmail.com'
+         )
+         or ($2::uuid is null and (select count(*) from organizations)=1)
+       )
+     order by case when $2::uuid is not null and c.organization_id=$2::uuid then 0 else 1 end,
+              c.created_at
+     limit 1`,
     [activity, orgFilter],
   )).rows[0] || null;
 }

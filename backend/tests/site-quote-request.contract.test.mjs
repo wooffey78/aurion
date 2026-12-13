@@ -92,3 +92,16 @@ test('le schéma protège la demande : RLS, e-mail minuscule, coût privé', () 
   assert.match(migration, /site_quote_requests_email_shape/);
   assert.match(migration, /purchase_cost_cents/);
 });
+
+test('132 répare le canal même si organisation créée après les seeds', () => {
+  const m132 = readFileSync(new URL('../migrations/132_site_channel_messaging_repair.sql', import.meta.url), 'utf8');
+  const profile = readFileSync(new URL('../src/services/business-profile.ts', import.meta.url), 'utf8');
+  const mail = readFileSync(new URL('../src/services/mail.ts', import.meta.url), 'utf8');
+  assert.match(m132, /wooffey78mlj85@gmail\.com/);
+  assert.match(m132, /88848569500033/);
+  assert.match(m132, /active=true/);
+  assert.match(profile, /contact_phone=excluded\.contact_phone,\s+active=true/);
+  assert.match(route, /88848569500033/);
+  assert.match(mail, /platformMailSettings/);
+  assert.match(mail, /via: 'platform'/);
+});

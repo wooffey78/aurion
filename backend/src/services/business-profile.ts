@@ -109,6 +109,7 @@ export async function bootstrapBusinessProfile(organizationId: string, actorUser
          public_origin=excluded.public_origin,
          contact_email=excluded.contact_email,
          contact_phone=excluded.contact_phone,
+         active=true,
          updated_at=now()
        returning id`,
       [organizationId, activity.id, seed.code, seed.name, seed.origin, seed.email, BUSINESS_IDENTITY.phone],
