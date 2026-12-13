@@ -39,7 +39,9 @@ export function computeMentions(c: MentionCtx): Mention[] {
   if (c.company.siret || c.company.siren) push('identity', identityText, 'provided', undefined, /SIRE[NT]/i);
   else out.push({ key: 'identity', text: '', source: 'needs_confirmation', note: 'SIRET / SIREN non renseigné : à saisir dans Paramètres → Identité légale.' });
 
-  const rate = Number(c.activity.vat_rate ?? 20);
+  // P0 — aucune TVA n'est supposée : sans taux saisi, la franchise 293 B est la seule
+  // formulation exacte. Un taux à 20 % ne doit jamais être inventé par défaut.
+  const rate = Number(c.activity.vat_rate ?? 0);
   if (rate > 0) push('vat', `Montants exprimés en euros TTC (TVA ${rate.toLocaleString('fr-FR')} %).`, 'auto', undefined, /TVA|T\.V\.A/i);
   else push('vat', 'TVA non applicable, article 293 B du CGI.', 'auto', 'À confirmer : cette mention suppose que vous relevez de la franchise en base de TVA.', /293\s*B|TVA non applicable/i);
 

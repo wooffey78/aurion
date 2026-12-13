@@ -12,7 +12,7 @@ import{renderPortal}from'./pages/portal.js';
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});window.__aurionDeferredInstall=null;window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();window.__aurionDeferredInstall=e});
 
 
-const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[c]));
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[c]));
 
 document.addEventListener('error',ev=>{const t=ev.target;if(!(t instanceof HTMLImageElement))return;if(t.dataset.fallback==='logo'&&!t.dataset.done){t.dataset.done='1';t.src=FALLBACK_LOGO}else if(t.hasAttribute('data-hide-on-error'))t.style.display='none'},true);
 

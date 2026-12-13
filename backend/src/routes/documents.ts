@@ -94,7 +94,23 @@ export async function documentsRoutes(app:FastifyInstance){
  });
  // Bloc 16 — corbeille : suppression LOGIQUE (le fichier reste restaurable), partage lié
  // automatiquement indisponible (le téléchargement public exige un document « clean »).
- app.delete('/documents/:id',async(r,reply)=>{const x=await query("update documents set status='deleted',deleted_at=now(),deleted_by=$3 where id=$1 and organization_id=$2 and status not in ('deleted','purged') returning id",[(r.params as any).id,r.auth!.organizationId,r.auth!.userId]);if(!x.rowCount)return reply.code(404).send({error:'NOT_FOUND'});return {ok:true,trashed:true,note:'Le justificatif est en corbeille : restaurez-le ou purgez-le définitivement.'}});
+ // P0 — un justificatif rattaché à un devis accepté/émis ou à une facture ne peut plus être
+ // supprimé : les pièces justificatives d'un document émis restent consultables et opposables.
+ async function linkedToIssuedDocument(org:string,documentId:string):Promise<boolean>{
+   const r=await query(`select 1 from document_links dl
+     join quotes q on q.id=dl.entity_id and q.organization_id=dl.organization_id
+     where dl.document_id=$1 and dl.organization_id=$2 and dl.entity_type in ('quote','invoice')
+       and lower(coalesce(q.status,'')) not in ('draft','canceled','cancelled','annule','void','deleted')
+     limit 1`,[documentId,org]);
+   return Boolean(r.rowCount);
+ }
+ app.delete('/documents/:id',async(r,reply)=>{
+   const id=String((r.params as any).id),org=r.auth!.organizationId;
+   if(await linkedToIssuedDocument(org,id))return reply.code(409).send({error:'DOCUMENT_LOCKED',message:'Ce justificatif est lié à un devis accepté ou à une facture : il ne peut plus être supprimé. Détachez-le d’un document non émis, ou conservez-le.'});
+   const x=await query("update documents set status='deleted',deleted_at=now(),deleted_by=$3 where id=$1 and organization_id=$2 and status not in ('deleted','purged')",[id,org,r.auth!.userId]);
+   if(!x.rowCount)return reply.code(404).send({error:'NOT_FOUND'});
+   return {ok:true,trashed:true,note:'Le justificatif est en corbeille : restaurez-le ou purgez-le définitivement.'}
+ });
  // Bloc 16 — restauration depuis la corbeille.
  app.post('/documents/:id/restore',async(r,reply)=>{const x=await query("update documents set status='clean',deleted_at=null,deleted_by=null where id=$1 and organization_id=$2 and status='deleted' returning id",[(r.params as any).id,r.auth!.organizationId]);if(!x.rowCount)return reply.code(404).send({error:'NOT_FOUND',message:'Aucun document en corbeille à restaurer.'});return {ok:true}});
  // Bloc 16 — purge définitive : le fichier physique n'est supprimé qu'APRÈS contrôle des

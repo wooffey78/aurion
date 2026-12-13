@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const testsDirectory = path.join(root, 'backend', 'tests');
@@ -209,11 +209,13 @@ function runTests(files) {
     const chunks = [];
     const child = spawn(process.execPath, [
       '--test',
-      `--test-reporter=${reporterPath}`,
+      `--test-reporter=${pathToFileURL(reporterPath).href}`,
       '--test-reporter-destination=stdout',
       '--test-reporter=spec',
       '--test-reporter-destination=stdout',
-      ...files.map(file => file.absolute),
+      // Chemins RELATIFS : sous Windows, un chemin absolu est lu comme une URL « c: »
+      // par le chargeur ESM de Node et la porte échouait avant tout test.
+      ...files.map(file => relativeToRoot(file.absolute, root)),
     ], {
       cwd: root,
       env: { ...process.env, AURION_TEST_EVENTS: eventsPath },

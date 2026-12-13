@@ -36,7 +36,31 @@ export const organizationSchema = z.object({
   // Prompt 01 — provenance déclarée de l'identité légale ('registre-public' quand les
   // propositions du registre public sont appliquées ; défaut honnête = 'saisie manuelle').
   identitySource: z.enum(['registre-public', 'saisie manuelle', 'import']).optional(),
+}).superRefine((data, ctx) => {
+  // P0 — un SIREN/SIRET n'est plus accepté sur la seule longueur : clé de contrôle et
+  // cohérence SIRET ↔ SIREN sont vérifiées avant toute écriture.
+  const siren = String(data.siren || '').replace(/\s/g, '');
+  const siret = String(data.siret || '').replace(/\s/g, '');
+  if (siren && !isValidSiren(siren)) ctx.addIssue({ code: 'custom', path: ['siren'], message: 'SIREN invalide : clé de contrôle incorrecte.' });
+  if (siret && !isValidSiret(siret)) ctx.addIssue({ code: 'custom', path: ['siret'], message: 'SIRET invalide : clé de contrôle incorrecte.' });
+  if (siren && siret && !siret.startsWith(siren)) ctx.addIssue({ code: 'custom', path: ['siret'], message: 'Le SIRET ne correspond pas au SIREN.' });
 });
+
+/** SIREN : 9 chiffres + clé de contrôle Luhn. */
+export function isValidSiren(value: string): boolean {
+  const s = String(value || '').replace(/\s/g, '');
+  return /^\d{9}$/.test(s) && isValidLuhn(s);
+}
+
+/** SIRET : 14 chiffres + Luhn, avec l'exception documentée de La Poste (somme multiple de 5). */
+export function isValidSiret(value: string): boolean {
+  const s = String(value || '').replace(/\s/g, '');
+  if (!/^\d{14}$/.test(s)) return false;
+  if (isValidLuhn(s)) return true;
+  let sum = 0;
+  for (const digit of s) sum += Number(digit);
+  return sum % 5 === 0;
+}
 
 export function isValidLuhn(value: string) {
   let sum = 0;

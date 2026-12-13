@@ -14,7 +14,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import crypto from 'node:crypto';
 
 process.env.NODE_ENV ||= 'test';
@@ -35,7 +35,8 @@ const modules = ready ? { app: null, db: null, signAccessToken: null } : null;
 test.after(async () => { if (modules) { await modules.db.db.end().catch(() => {}); if (modules.db.adminDb) await modules.db.adminDb.end().catch(() => {}); } });
 async function boot() {
   if (!modules.app) {
-    const [{ buildApp }, db, auth] = await Promise.all([import(appPath), import(dbPath), import(authPath)]);
+    // Windows : un chemin absolu doit être passé en URL file:// au chargeur ESM.
+    const [{ buildApp }, db, auth] = await Promise.all([pathToFileURL(appPath).href, pathToFileURL(dbPath).href, pathToFileURL(authPath).href].map(specifier => import(specifier)));
     modules.app = await buildApp(); modules.db = db; modules.signAccessToken = auth.signAccessToken;
   }
   return modules;
@@ -96,7 +97,7 @@ test('v2 intégration: conservation du choix manuel vérifiée en base — déte
   assert.equal(new Date(row1.chosen_at).getTime(), t0, 'la date de décision a bougé sans action utilisateur');
 
   // (11-14) Actualisation SIRET/SIREN puis nom et description → choix et origine inchangés.
-  const rOrg = await mod.app.inject({ method: 'PATCH', url: '/organization', headers: auth, payload: { name: `Micro A ${A.organizationId.slice(0, 8)}`, activity: 'Travaux d\'étanchéité', siren: '123456789', siret: '12345678901234' } });
+  const rOrg = await mod.app.inject({ method: 'PATCH', url: '/organization', headers: auth, payload: { name: `Micro A ${A.organizationId.slice(0, 8)}`, activity: 'Travaux d\'étanchéité', siren: '552100554', siret: '55210055400013' } });
   assert.equal(rOrg.statusCode, 200, rOrg.body);
   const rAct = await mod.app.inject({ method: 'PATCH', url: `/activities/${id}`, headers: auth, payload: { name: 'Étanchéité et plomberie du bâti', description: 'plomberie, salle de bains, chauffe-eau' } });
   assert.equal(rAct.statusCode, 200, rAct.body);

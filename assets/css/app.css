@@ -1346,3 +1346,22 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="
 .ob-advanced-modules{border:1px solid var(--line);border-radius:12px;padding:10px 14px;background:rgba(201,220,244,.02)}
 .ob-advanced-modules>summary{cursor:pointer;font-weight:700;color:var(--text);padding:4px 0}
 .ob-advanced-modules[open]>summary{margin-bottom:10px;border-bottom:1px solid var(--line);padding-bottom:10px}
+
+/* P0 — état réel du serveur (vert seulement si /health répond). */
+.status-dot[data-state="checking"]{color:#9fb0c4!important}
+.status-dot[data-state="checking"] i{background:#9fb0c4!important}
+.status-dot[data-state="ok"]{color:#8fb6a2!important}
+.status-dot[data-state="ok"] i{background:#4fbf8a!important;box-shadow:0 0 0 3px rgba(79,191,138,.16)!important}
+.status-dot[data-state="down"]{color:#e0a0a0!important}
+.status-dot[data-state="down"] i{background:#d9534f!important;box-shadow:0 0 0 3px rgba(217,83,79,.16)!important}
+.status-dot[data-state="degraded"]{color:#e6c07b!important}
+.status-dot[data-state="degraded"] i{background:#e0a63c!important;box-shadow:0 0 0 3px rgba(224,166,60,.16)!important}
+
+/* P0 — anti-débordement : les grilles et contenus longs ne dépassent plus la largeur visible. */
+.content{min-width:0;overflow-x:clip}
+.panel,.two-col,.quote-layout,.grid-2,.metrics,.quick-grid{min-width:0}
+.grid-2>*,.two-col>*,.quote-layout>*{min-width:0}
+.table-row,.list-row,.calc-line,.settings-company-grid{min-width:0;overflow-wrap:anywhere}
+.content pre,.content code,.content td{overflow-wrap:anywhere;word-break:break-word}
+.content table{max-width:100%}
+@media(max-width:700px){.table-row,.list-row{grid-template-columns:1fr!important;gap:6px}.modal{width:100%;padding:16px}}

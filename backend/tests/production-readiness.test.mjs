@@ -29,9 +29,13 @@ test('Render blueprint targets the existing Frankfurt service and external produ
   assert.match(render, /plan: free/);
   assert.doesNotMatch(render, /plan: starter|plan: standard|plan: pro/);
   assert.doesNotMatch(render, /type: pserv|type: postgres|type: keyvalue/);
-  assert.match(render, /key: DATABASE_URL\s+sync: false/);
-  assert.match(render, /key: AURION_MIGRATION_DATABASE_URL\s+sync: false/);
+  // Base de recette Render déclarée dans le blueprint : l'URL est injectée par `fromDatabase`
+  // (aucun secret écrit). La base durable de production reste externe (Neon).
+  assert.match(render, /name: aurion-postgres-test-2/);
+  assert.match(render, /key: DATABASE_URL[\s\S]{0,120}?(fromDatabase:|sync: false)/);
+  assert.match(render, /key: AURION_MIGRATION_DATABASE_URL[\s\S]{0,120}?(fromDatabase:|sync: false)/);
   assert.match(render, /key: AURION_RUNTIME_DB_ROLE\s+sync: false/);
+  assert.doesNotMatch(render, /postgres(?:ql)?:\/\/[^\s"']*:[^\s"']*@/i);
   assert.match(render, /key: HOST\s+value: 0\.0\.0\.0/);
   assert.match(render, /healthCheckPath: \/health\/db/);
   assert.match(render, /key: AURION_STORAGE_BACKEND\s+value: s3/);

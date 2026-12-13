@@ -36,11 +36,14 @@ test('contrat métier v3 — kilométrage ajouté : TTC = base TTC + surcharge T
   assert.equal(r.mileageBilledTtc,60);
 });
 
-test('contrat persistant — final_price_ttc conserve le TTC de base et total_ttc conserve le total facturé',()=>{
+test('contrat persistant — final_price_ttc porte le TTC effectif, le prix avant remise reste dans l’instantané',()=>{
   const post=route.slice(route.indexOf("app.post('/quotes'"), route.indexOf("app.patch('/quotes/:id'"));
   const patch=route.slice(route.indexOf("app.patch('/quotes/:id'"), route.indexOf("app.delete('/quotes/:id'"));
-  assert.match(post,/p\.totalHt,p\.vat,p\.totalTtc,targetTtc/);
-  assert.match(patch,/p\.totalHt,p\.vat,p\.totalTtc,targetTtc/);
+  // P0 — final_price_ttc ne diverge plus de total_ttc quand une remise est appliquée.
+  assert.match(post,/p\.totalTtc,p\.totalTtc/);
+  assert.match(patch,/p\.totalTtc,p\.totalTtc/);
+  assert.match(route,/listPriceTtc:p\.listPriceTtc/);
+  assert.match(route,/discountTtc:p\.discountTtc/);
   assert.match(route,/baseTargetTtc:targetTtc/);
   assert.match(quote,/const savedBaseTtc=q=>/);
   assert.match(quote,/calculation_snapshot\?\.result\?\.baseTtc/);

@@ -13,7 +13,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 process.env.NODE_ENV ||= 'test';
 process.env.JWT_SECRET ||= 'quote-invoice-mileage-integration-secret-0123456789';
@@ -33,14 +33,16 @@ const skip = ready ? false : 'dist/ absent, AURION_INTEGRATION_TESTS≠1, DATABA
 const uuid = () => crypto.randomUUID();
 
 test('devis envoyé → facture avec sent_at null ; comptabilité = kilométrage client_price uniquement', { skip }, async () => {
-  const [{ buildApp }, db, auth] = await Promise.all([import(appPath), import(dbPath), import(authPath)]);
+  // Windows : chemins absolus convertis en URL file:// pour le chargeur ESM.
+  const [{ buildApp }, db, auth] = await Promise.all([pathToFileURL(appPath).href, pathToFileURL(dbPath).href, pathToFileURL(authPath).href].map(specifier => import(specifier)));
   const app = await buildApp();
   const organizationId = uuid();
   const userId = uuid();
 
   try {
     await db.query(
-      "insert into organizations(id,name,activity) values($1,$2,'Intégration kilométrage')",
+      // Une facture exige une identité légale : SIRET/SIREN valides dans la fixture.
+      "insert into organizations(id,name,activity,siren,siret) values($1,$2,'Intégration kilométrage','552100554','55210055400013')",
       [organizationId, `Micro ${organizationId.slice(0, 8)}`],
     );
     await db.query(

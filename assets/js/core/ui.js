@@ -1,4 +1,4 @@
-export function escapeHtml(s=''){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[c]))}
+export function escapeHtml(s=''){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[c]))}
 export function formatMoney(n){return Number(n||0).toLocaleString('fr-FR',{style:'currency',currency:'EUR'})}
 export function formatBytes(n){if(!n)return'0 o';const u=['o','Ko','Mo','Go'];const i=Math.min(Math.floor(Math.log(n)/Math.log(1024)),3);return`${(n/1024**i).toFixed(i?1:0)} ${u[i]}`}
 export function toast(message,type='info'){let r=document.querySelector('.toast-region');if(!r){r=document.createElement('div');r.className='toast-region';r.setAttribute('role','region');r.setAttribute('aria-label','Notifications Aurion');document.body.append(r)}const x=document.createElement('div');x.className=`toast ${type}`;x.setAttribute('role',type==='error'?'alert':'status');x.setAttribute('aria-atomic','true');x.textContent=message;r.append(x);setTimeout(()=>x.remove(),3600)}

@@ -572,7 +572,14 @@ async function documentContributions(org:string,activityId:string,body:any){
     order by c.position,c.name`,[activityId,org])).rows;
   const overrides=Array.isArray(body?.contributions)?body.contributions:[];
   if(overrides.length)return overrides.map((c:any)=>({name:String(c.name||'Cotisation'),rate:c.rate===null||c.rate===undefined?null:Number(c.rate),basis:String(c.basis||'ca_ht'),mandatory:c.mandatory!==false,variable:Boolean(c.variable)}));
-  return rows.map((c:any)=>({name:c.name,rate:c.rate===null?null:Number(c.rate),basis:/marge/i.test(String(c.basis||''))?'gross_margin':/résultat|resultat/i.test(String(c.basis||''))?'profit':'ca_ht',mandatory:c.mandatory!==false,variable:Boolean(c.variable)}));
+  if(rows.length)return rows.map((c:any)=>({name:c.name,rate:c.rate===null?null:Number(c.rate),basis:/marge/i.test(String(c.basis||''))?'gross_margin':/résultat|resultat/i.test(String(c.basis||''))?'profit':'ca_ht',mandatory:c.mandatory!==false,variable:Boolean(c.variable)}));
+  // P0 — aucune ligne de cotisation saisie : le taux URSSAF de l'activité reste la source de
+  // vérité. Sans ce repli, la marge nette égalait la marge brute (« cotisations à 0 »).
+  const activity=(await query('select urssaf_rate from activities where id=$1 and organization_id=$2',[activityId,org])).rows[0];
+  const fallbackRate=Number(activity?.urssaf_rate);
+  return Number.isFinite(fallbackRate)&&fallbackRate>0
+    ?[{name:'Cotisations sociales',rate:fallbackRate,basis:'ca_ht',mandatory:true,variable:false}]
+    :[];
 }
 async function saveLegalFields(id:string,org:string,b:any){
   const map:[string,string,boolean][]=[['paymentTerms','payment_terms',false],['insuranceInfo','insurance_info',false],['mediatorInfo','mediator_info',false],['legalNotes','legal_notes',false],['quoteValidityDays','quote_validity_days',true]];
@@ -933,7 +940,7 @@ export async function businessRoutes(app:FastifyInstance){
     let urssafRate:number,vatRate:number,marginMinPercent:number,partCoefficient:number,laborCoefficient:number,quoteValidityDays:number;
     try{
       urssafRate=b.urssafRate===''?0:(optionalNumber(b.urssafRate,'Cotisations',0,99.99)??0);
-      vatRate=b.vatRate===''?0:(optionalNumber(b.vatRate,'TVA',0,100)??20);
+      vatRate=b.vatRate===''?0:(optionalNumber(b.vatRate,'TVA',0,100)??0);
       marginMinPercent=optionalNumber(b.marginMinPercent,'Marge minimale',0,1e6)??0;
       partCoefficient=optionalNumber(b.defaultPartCoefficientPercent,'Coefficient pièces',0,1e6)??0;
       laborCoefficient=optionalNumber(b.defaultLaborCoefficientPercent,'Coefficient main-d’œuvre',0,1e6)??0;
@@ -1587,10 +1594,12 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     const purchaseVatMode=['auto','manual','exempt'].includes(String(b.purchaseVatMode))?String(b.purchaseVatMode):'auto';
     const structured={
       profile:'factur-x',identifier:null,status:'prepared',seller:{organizationId:org},buyer:{clientId:b.clientId},
-      totals:{ht:p.totalHt,tva:p.vat,ttc:p.totalTtc,baseTtc:targetTtc,mileage:{mode:mileageMode,km:mileageKm,internalRate:mileageInternalRate,clientRate:mileageClientRate,total:mileageTotal}},
+      totals:{ht:p.totalHt,tva:p.vat,ttc:p.totalTtc,baseTtc:p.baseTtc,listTtc:p.listPriceTtc,discountTtc:p.discountTtc,mileage:{mode:mileageMode,km:mileageKm,internalRate:mileageInternalRate,clientRate:mileageClientRate,total:mileageTotal}},
       calculationVersion:2
     };
-    const snapshot={version:2,baseTargetTtc:targetTtc,vatRate:b.vatRate,purchaseVatMode,purchaseVatRate:b.purchaseVatRate===''||b.purchaseVatRate===undefined?null:Number(b.purchaseVatRate),coefficient:{basis,unit,value:selectedValue},mileage:{mode:mileageMode,km:mileageKm,internalRate:mileageInternalRate,clientRate:mileageClientRate,total:mileageTotal},result:p};
+    // P0 — final_price_ttc porte le TTC EFFECTIF (après remise). Le prix avant remise reste
+    // dans l'instantané (listPriceTtc) : plus d'écart 770 / 651 sur le même document.
+    const snapshot={version:2,baseTargetTtc:targetTtc,listPriceTtc:p.listPriceTtc,discountTtc:p.discountTtc,vatRate:b.vatRate,purchaseVatMode,purchaseVatRate:b.purchaseVatRate===''||b.purchaseVatRate===undefined?null:Number(b.purchaseVatRate),coefficient:{basis,unit,value:selectedValue},mileage:{mode:mileageMode,km:mileageKm,internalRate:mileageInternalRate,clientRate:mileageClientRate,total:mileageTotal},result:p};
     try{
       await withTransaction(async clientDb=>{
         if(withNewClient){
@@ -1615,7 +1624,7 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
         )`,[
           id,org,aid,b.clientId,number,documentType,status,String(b.intervention).trim(),summarize(items)||b.product||null,
           rawPart,shippingCost,mileageKm,mileageClientRate,mileageTotal,mileageMode,p.laborHt,p.grossMargin,
-          b.vatRate,b.urssafRate,p.totalHt,p.vat,p.totalTtc,targetTtc,b.warrantyText||null,cgv,
+          b.vatRate,b.urssafRate,p.totalHt,p.vat,p.totalTtc,p.totalTtc,b.warrantyText||null,cgv,
           unit==='percent'?selectedValue:0,selectedValue,unit,basis,'unpaid',invoiceAddressSource,billingAddress,b.dueAt||null,
           reminderInterval,['fixed','percent'].includes(String(b.latePenaltyMode))?String(b.latePenaltyMode):'none',Math.max(0,Number(b.latePenaltyValue||0)),null,
           catalogPricing===true,structured,partCoefficient,laborCoefficient,mileageInternalRate,mileageClientRate,laborSellingHt??p.laborSellingHt,laborInternalCostHt,
@@ -1715,7 +1724,7 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     }
     const reminderInterval=b.reminderIntervalDays===undefined?null:Math.min(365,Math.max(0,Number(b.reminderIntervalDays||0)));
     const latePenaltyMode=b.latePenaltyMode===undefined?null:(['fixed','percent','none'].includes(String(b.latePenaltyMode))?String(b.latePenaltyMode):'none');
-    const snapshot={version:2,vatRate:p.totalHt>0?p.vat/p.totalHt*100:Number(b.vatRate??cur.vat_rate??0),purchaseVatMode,purchaseVatRate,coefficient:{basis,unit,value:selectedValue},mileage:{mode:mileageMode,km:mileageKm,internalRate:mileageInternalRate,clientRate:mileageClientRate,total:mileageTotal},result:p};
+    const snapshot={version:2,listPriceTtc:p.listPriceTtc,discountTtc:p.discountTtc,vatRate:p.totalHt>0?p.vat/p.totalHt*100:Number(b.vatRate??cur.vat_rate??0),purchaseVatMode,purchaseVatRate,coefficient:{basis,unit,value:selectedValue},mileage:{mode:mileageMode,km:mileageKm,internalRate:mileageInternalRate,clientRate:mileageClientRate,total:mileageTotal},result:p};
     let updated:any;
     try{
       updated=await withTransaction(async clientDb=>{
@@ -1746,7 +1755,7 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
           where id=$55::uuid and organization_id=$56::uuid returning *`,[
           b.intervention!==undefined?(String(b.intervention).trim()||null):null,
           summarize(items)||b.product||null,rawPart,shippingCost,mileageKm,mileageClientRate,mileageTotal,mileageMode,p.grossMargin,
-          Number(b.vatRate??cur.vat_rate??0),Number(b.urssafRate??cur.urssaf_rate??0),p.totalHt,p.vat,p.totalTtc,targetTtc,b.warrantyText||null,
+          Number(b.vatRate??cur.vat_rate??0),Number(b.urssafRate??cur.urssaf_rate??0),p.totalHt,p.vat,p.totalTtc,p.totalTtc,b.warrantyText||null,
           unit==='percent'?selectedValue:0,selectedValue,unit,basis,invoiceAddressSource,billingAddress,b.dueAt??cur.due_at??null,reminderInterval,latePenaltyMode,
           b.latePenaltyValue===undefined?null:Number(b.latePenaltyValue||0),clientId,b.catalogPricing===undefined?null:Boolean(catalogPricing),partCoefficient,laborCoefficient,
           mileageInternalRate,mileageClientRate,laborSellingHt??p.laborSellingHt,laborInternalCostHt,purchaseVatMode,purchaseVatRate,JSON.stringify(contributions),JSON.stringify(snapshot),

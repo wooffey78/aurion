@@ -20,6 +20,17 @@
 #   (procédure et test de restauration : docs/RUNBOOK-PRODUCTION.md).
 # - PostgreSQL (base gérée) et OVH Object Storage (S3) sont des services externes non créés par ce blueprint.
 # - Synchroniser ce blueprint applique cette configuration au service `aurion` existant portant ce nom.
+# Base PostgreSQL de recette Render : `aurion-postgres-test-2` (plan gratuit, région Francfort).
+# Render injecte l'URL de connexion dans le service : AUCUN identifiant ni mot de passe n'est
+# écrit dans ce fichier. La base gratuite Render reste une base de test (expiration à 30 jours) ;
+# la base durable de production reste Neon (docs/INFRA-POSTGRES-DURABLE.md).
+databases:
+  - name: aurion-postgres-test-2
+    databaseName: aurion
+    user: aurion
+    plan: free
+    region: frankfurt
+
 envVarGroups:
   - name: aurion-commun
     envVars:
@@ -73,15 +84,21 @@ services:
         # la démonstration tourne ici. À remplacer par le domaine OVH canonique à la bascule
         # (docs/MIGRATION-RENDER-OVH.md) ; jamais utilisée comme configuration finale de production.
         value: https://aurion-2hye.onrender.com
-      # PostgreSQL EXTERNE (Neon gratuit durable recommandé). La base PostgreSQL gratuite
-      # créée depuis le tableau de bord Render expire après 30 jours : ne pas l'utiliser
-      # pour la production. Voir docs/INFRA-POSTGRES-DURABLE.md.
+      # Base de recette Render déclarée ci-dessus : l'URL est injectée par Render, jamais écrite ici.
+      # Pour la production durable, remplacer ces trois entrées par l'URL Neon dans le tableau de
+      # bord (docs/INFRA-POSTGRES-DURABLE.md).
       - key: DATABASE_URL
-        sync: false
+        fromDatabase:
+          name: aurion-postgres-test-2
+          property: connectionString
       - key: AURION_MIGRATION_DATABASE_URL
-        sync: false
+        fromDatabase:
+          name: aurion-postgres-test-2
+          property: connectionString
       - key: AURION_ADMIN_DATABASE_URL
-        sync: false
+        fromDatabase:
+          name: aurion-postgres-test-2
+          property: connectionString
       - key: AURION_RUNTIME_DB_ROLE
         sync: false
       - key: JWT_SECRET

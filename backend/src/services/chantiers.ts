@@ -58,7 +58,7 @@ const r2 = (n: number) => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 
  * devis = à surveiller, > 100 % = dérive (avant facturation, jamais après coup seulement).
  */
 export function computeChantierProfitability(input: ProfitabilityInput): ProfitabilityResult {
-  const vat = input.vatRateBps > 0 && input.vatRateBps < 100000 ? input.vatRateBps : 2000;
+  const vat = input.vatRateBps > 0 && input.vatRateBps < 100000 ? input.vatRateBps : 0;
   const laborCostTtc = r2(input.totalMinutes / 60 * (input.hourlyRateCents / 100) * (1 + vat / 10000));
   const costsTtc = r2(input.expensesTotalTtc + input.savTotalTtc + laborCostTtc);
   const revenueTtc = r2(Math.max(input.invoicedTotalTtc, 0));
@@ -91,7 +91,7 @@ export function computeChantierProfitability(input: ProfitabilityInput): Profita
 type Executor = SqlExecutor | { query: (text: string, values?: unknown[]) => Promise<any> };
 
 /** Agrège les objets liés d'un chantier depuis leurs sources de vérité (wrapper base). */
-export async function chantierProfitability(exec: Executor, organizationId: string, chantierId: string, hourlyRateCents = 0, vatRateBps = 2000): Promise<ProfitabilityResult & { chantier: any; links: any[] }> {
+export async function chantierProfitability(exec: Executor, organizationId: string, chantierId: string, hourlyRateCents = 0, vatRateBps = 0): Promise<ProfitabilityResult & { chantier: any; links: any[] }> {
   const chantier = (await exec.query(
     `select c.id,c.name,c.status,c.client_id as "clientId",cl.name as "clientName",c.location,
             (select q.total_ht from quotes q join chantier_links l on l.organization_id=q.organization_id and l.object_type='quote' and l.object_id=q.id

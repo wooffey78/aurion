@@ -259,7 +259,7 @@ async function googleLoginClient(){
       await client.query("insert into organization_members(organization_id,user_id,role) values($1,$2,'owner')",[orgId,id]);
       // RLS 074 : écritures initiales dans le contexte de la nouvelle organisation.
       await applyTenant(client, orgId);
-      await client.query("insert into activities(organization_id,code,name,description,urssaf_rate,vat_rate) values($1,'principale','Activité principale','À configurer',null,20) on conflict do nothing",[orgId]);
+      await client.query("insert into activities(organization_id,code,name,description,urssaf_rate,vat_rate) values($1,'principale','Activité principale','À configurer',null,0) on conflict do nothing",[orgId]);
       await client.query('insert into vip_guest_accounts(user_id,invited_by,invite_id) values($1,$2,$3)',[id,row.invited_by,row.id]);
       await client.query('update admin_guest_invites set accepted_at=now(),accepted_user_id=$1 where id=$2',[id,row.id]);
       await recordAcceptances(client,id,request.ip);
@@ -328,7 +328,7 @@ async function googleLoginClient(){
         // abonnement d'essai) s'exécutent dans le contexte de CETTE organisation.
         await applyTenant(client, orgId);
         await client.query(
-          "insert into activities(organization_id,code,name,description,urssaf_rate,vat_rate) values($1,'principale','Activité principale','À configurer',null,20) on conflict do nothing",
+          "insert into activities(organization_id,code,name,description,urssaf_rate,vat_rate) values($1,'principale','Activité principale','À configurer',null,0) on conflict do nothing",
           [orgId],
         );
         // Facturation absente (installation locale auto-hébergée) : aucune période d'essai n'est

@@ -32,6 +32,24 @@ function financialSnapshot() {
 }
 
 
+/** P0 — état du serveur : vérification réelle de /health, jamais un libellé vert statique. */
+function installServerStatusWatch(){
+  let timer=null;
+  const node=()=>document.getElementById('server-status');
+  const render=(state,text)=>{const el=node();if(!el)return;el.dataset.state=state;el.title=text;const label=el.querySelector('#server-status-text');if(label)label.textContent=text};
+  const check=async()=>{
+    if(!node()){if(timer)clearInterval(timer);return}
+    try{await api.health();render('ok','Serveur connecté')}
+    catch(error){const reachable=Boolean(error?.status);render(reachable?'degraded':'down',reachable?'Serveur dégradé — base indisponible':'Serveur injoignable — vérifiez la connexion')}
+  };
+  render('checking','Serveur : vérification…');
+  check();
+  timer=setInterval(check,30000);
+  window.addEventListener('online',check);
+  window.addEventListener('offline',()=>render('down','Hors connexion — serveur injoignable'));
+  window.addEventListener('beforeunload',()=>{if(timer)clearInterval(timer)},{once:true});
+}
+
 // Chargement ciblé : le noyau à chaque action, les jeux de données rares seulement quand leur écran l'exige.
 const EXTRAS={home:['timeMetrics','dashboardSummary'],settings:['company'],accounting:['accounting','treasury'],treasury:['treasury'],invoices:['treasury']};
 const DATASETS={
@@ -132,6 +150,16 @@ function show(id){
   // Une erreur d'initialisation d'un écran ne doit jamais empêcher la navigation suivante :
   // la coquille et le menu restent utilisables, l'incident est signalé sans bloquer la vue.
   try{VIEWS[id].bind?.()}catch(error){toast(error?.message||'Certaines actions de cet écran n’ont pas pu être initialisées.','error')}
+  // P0 — l'URL suit toujours l'écran affiché (copier/coller, retour arrière, rechargement).
+  // replaceState ne déclenche pas hashchange : aucun rendu en boucle.
+  try{
+    const current=new URLSearchParams(location.hash.split('?')[1]||'').get('view')||'home';
+    const target=id==='home'||id==='quote'?'home':id;
+    if(current!==target){
+      const next=target==='home'?'#/dashboard':'#/dashboard?view='+encodeURIComponent(target);
+      if(location.hash!==next)history.replaceState(null,'',next);
+    }
+  }catch{}
   // 15.4.56 — après chaque rendu, les encarts financiers sont actualisés immédiatement :
   // les valeurs affichées suivent les données réelles même si la vue a été rendue avec un état local.
   if(['home','accounting','treasury'].includes(id))window.aurionRefreshFinancialCards?.(true);
@@ -273,9 +301,11 @@ export async function renderDashboard(){
   await load([...(EXTRAS[initialView]||[])],initialView);
   if(initialView==='accounting'||initialView==='treasury')lastFinancialRefreshAt=Date.now();
   lastBackgroundRefreshAt=Date.now();installBackgroundRefresh();installDataGoDelegation();
-  document.querySelector('#app').innerHTML=`<div class="dashboard-shell"><aside class="sidebar" id="sidebar"><a class="brand" href="#/dashboard" aria-label="Aurion — retour au tableau de bord" title="Retour au tableau de bord">${appLogo('42')}<span>AURION<small>PRO</small></span></a><button class="burger" id="burger" type="button" aria-label="Ouvrir le menu" aria-expanded="false" aria-controls="sidebar"><span></span><span></span><span></span></button><nav class="nav" aria-label="Navigation principale"></nav><div class="sidebar-bottom"><button id="logout" class="nav-logout">Quitter</button><div class="status-dot"><i></i> Système opérationnel</div></div></aside><section class="workspace"><header class="dashboard-top"><div class="activity-switch"><span class="eyebrow" id="shell-company"></span><button id="activity-picker" class="activity-picker"><span>ACTIVITÉ ACTIVE</span><strong id="shell-activity"></strong><small>▾</small></button></div><div class="top-actions"><span class="pill shell-clock" id="local-clock" aria-label="Heure locale" title="Heure locale de votre appareil"></span><button class="btn secondary small" id="fs-toggle" type="button" title="Activer le plein écran" aria-label="Activer le plein écran" aria-pressed="false"><span class="fs-icon" aria-hidden="true">⛶</span><span class="fs-label">Plein écran</span></button><a class="account-link account-avatar-link" href="#/dashboard?view=account" title="Mon compte" aria-label="Mon compte"><span class="account-avatar-bubble" id="shell-avatar">···</span></a></div></header><main id="main" class="content"><div id="view"></div></main></section></div><div id="activity-modal-root"></div>`;
+  document.querySelector('#app').innerHTML=`<div class="dashboard-shell"><aside class="sidebar" id="sidebar"><a class="brand" href="#/dashboard" aria-label="Aurion — retour au tableau de bord" title="Retour au tableau de bord">${appLogo('42')}<span>AURION<small>PRO</small></span></a><button class="burger" id="burger" type="button" aria-label="Ouvrir le menu" aria-expanded="false" aria-controls="sidebar"><span></span><span></span><span></span></button><nav class="nav" aria-label="Navigation principale"></nav><div class="sidebar-bottom"><button id="logout" class="nav-logout">Quitter</button><div class="status-dot" id="server-status" data-state="checking" role="status" aria-live="polite" title="État réel du serveur Aurion"><i aria-hidden="true"></i><span id="server-status-text">Serveur : vérification…</span></div></div></aside><section class="workspace"><header class="dashboard-top"><div class="activity-switch"><span class="eyebrow" id="shell-company"></span><button id="activity-picker" class="activity-picker"><span>ACTIVITÉ ACTIVE</span><strong id="shell-activity"></strong><small>▾</small></button></div><div class="top-actions"><span class="pill shell-clock" id="local-clock" aria-label="Heure locale" title="Heure locale de votre appareil"></span><button class="btn secondary small" id="fs-toggle" type="button" title="Activer le plein écran" aria-label="Activer le plein écran" aria-pressed="false"><span class="fs-icon" aria-hidden="true">⛶</span><span class="fs-label">Plein écran</span></button><a class="account-link account-avatar-link" href="#/dashboard?view=account" title="Mon compte" aria-label="Mon compte"><span class="account-avatar-bubble" id="shell-avatar">···</span></a></div></header><main id="main" class="content"><div id="view"></div></main></section></div><div id="activity-modal-root"></div>`;
   // Horloge unique de la coquille : visible sur toute la navigation, jamais dupliquée par vue.
   startLocalClock(document.getElementById('local-clock'));
+  // P0 — l'indicateur de la barre latérale reflète l'état RÉEL du serveur (plus de vert figé).
+  installServerStatusWatch();
   // File locale des documents cloud : liée à l'entreprise de la session (jamais d'envoi pour un autre compte de l'appareil).
   setCloudOwner(S.company?.id||'');
   // Bloc 1 — bootstrap hors connexion ATTENDU avant toute écriture possible : identité résolue

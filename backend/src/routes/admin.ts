@@ -8,6 +8,7 @@ import { bootstrapBusinessProfile } from '../services/business-profile.js';
 import { computeQuoteTotals, nextDocumentNumber } from '../services/site-quote.js';
 import { quotePdf } from '../services/pdf.js';
 import { sendPlatformMail } from '../services/platform-mailer.js';
+import { encryptSecret, decryptSecret } from '../services/secrets.js';
 
 function publicBaseUrl(request:any){
   if(config.APP_BASE_URL) return config.APP_BASE_URL.replace(/\/$/,'');
@@ -300,8 +301,23 @@ export async function adminRoutes(app:FastifyInstance){
   // clair (booléens « configuré ») ; la connexion réelle reste « non établie » tant que les
   // paramètres réels de Tiime n'ont pas été délivrés — aucun état n'est simulé, repli garanti
   // vers le site officiel depuis l'interface.
-  const tiimeRow=async()=>(await query('select * from platform_tiime_config order by updated_at desc limit 1')).rows[0]||null;
-  const tiimePublic=(row:any|null)=>row?{configured:Boolean(String(row.api_identifier||'')||String(row.api_url||'')),environment:row.environment==='production'?'production':'test',apiIdentifier:String(row.api_identifier||''),apiUrl:String(row.api_url||''),oauthUrl:String(row.oauth_url||''),redirectUri:String(row.redirect_uri||''),scopes:String(row.scopes||''),apiSecretConfigured:Boolean(String(row.api_secret||'')),webhookSecretConfigured:Boolean(String(row.webhook_secret||'')),updatedAt:row.updated_at}:{configured:false,environment:'test',apiIdentifier:'',apiUrl:'',oauthUrl:'',redirectUri:'',scopes:'',apiSecretConfigured:false,webhookSecretConfigured:false,updatedAt:null};
+  // P0 — les secrets Tiime sont chiffrés AES-256-GCM au repos (même coffre que les autres
+  // intégrations). Aucun retour d'API ne restitue la valeur ; une ancienne valeur en clair est
+  // chiffrée à la première lecture, sans jamais être réécrite en clair.
+  const isSealed=(v:unknown)=>/^v[12]\./.test(String(v||''));
+  const seal=(v:unknown)=>{const s=String(v||'');if(!s)return '';return isSealed(s)?s:encryptSecret(s)};
+  const unseal=(v:unknown)=>{const s=String(v||'');if(!s)return '';if(!isSealed(s))return s;try{return decryptSecret(s)}catch{return ''}};
+  const tiimeRow=async()=>{
+    const row=(await query('select * from platform_tiime_config order by updated_at desc limit 1')).rows[0]||null;
+    if(!row)return null;
+    const sealedApi=seal(row.api_secret),sealedWebhook=seal(row.webhook_secret);
+    if(sealedApi!==String(row.api_secret||'')||sealedWebhook!==String(row.webhook_secret||'')){
+      await query('update platform_tiime_config set api_secret=$1,webhook_secret=$2,updated_at=now() where id=$3',[sealedApi,sealedWebhook,row.id]);
+      row.api_secret=sealedApi;row.webhook_secret=sealedWebhook;
+    }
+    return row;
+  };
+  const tiimePublic=(row:any|null)=>row?{configured:Boolean(String(row.api_identifier||'')||String(row.api_url||'')),environment:row.environment==='production'?'production':'test',apiIdentifier:String(row.api_identifier||''),apiUrl:String(row.api_url||''),oauthUrl:String(row.oauth_url||''),redirectUri:String(row.redirect_uri||''),scopes:String(row.scopes||''),apiSecretConfigured:Boolean(unseal(row.api_secret)),webhookSecretConfigured:Boolean(unseal(row.webhook_secret)),updatedAt:row.updated_at}:{configured:false,environment:'test',apiIdentifier:'',apiUrl:'',oauthUrl:'',redirectUri:'',scopes:'',apiSecretConfigured:false,webhookSecretConfigured:false,updatedAt:null};
   app.get('/admin/tiime',async()=>tiimePublic(await tiimeRow()));
   app.put('/admin/tiime',async(r,reply)=>{
     const b:any=r.body||{};
@@ -313,9 +329,9 @@ export async function adminRoutes(app:FastifyInstance){
     const scopes=field('scopes',255);if(scopes===null)return reply.code(400).send({error:'INVALID_INPUT'});
     const environment=b.environment==='production'?'production':'test';
     const existing=await tiimeRow();
-    // Secrets : une valeur vide conserve l'existant (ils ne transitent jamais en retour d'API).
-    const apiSecret=String(b.apiSecret||'').slice(0,512)||String(existing?.api_secret||'');
-    const webhookSecret=String(b.webhookSecret||'').slice(0,512)||String(existing?.webhook_secret||'');
+    // Secrets : une valeur vide conserve l'existant (chiffré) ; une nouvelle valeur est chiffrée.
+    const apiSecret=String(b.apiSecret||'').slice(0,512)?seal(String(b.apiSecret).slice(0,512)):String(existing?.api_secret||'');
+    const webhookSecret=String(b.webhookSecret||'').slice(0,512)?seal(String(b.webhookSecret).slice(0,512)):String(existing?.webhook_secret||'');
     await query(`insert into platform_tiime_config(api_identifier,api_secret,api_url,oauth_url,redirect_uri,scopes,webhook_secret,environment) values($1,$2,$3,$4,$5,$6,$7,$8)`,[apiIdentifier,apiSecret,apiUrl,oauthUrl,redirectUri,scopes,webhookSecret,environment]);
     return tiimePublic(await tiimeRow());
   });

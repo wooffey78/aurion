@@ -114,6 +114,9 @@ export async function partPdf(organizationId:string,id:string){const theme=await
   if(!r.rowCount)throw new Error('NOT_FOUND');
   const x=r.rows[0];
   const o=(await query('select name,activity,siret from organizations where id=$1',[organizationId])).rows[0]||{};
+  // P0 — le taux de TVA vient de l'activité ; sans taux, franchise 293 B. Aucun taux figé.
+  const activityVat=(await query('select vat_rate from activities where id=$1 and organization_id=$2',[x.activity_id,organizationId])).rows[0];
+  const vatRate=Number(activityVat?.vat_rate||0);
   const rows:[string,string][]=[
     ['Désignation',esc(x.name||'')],
     ...(x.reference?[['Référence',esc(x.reference)] as [string,string]]:[]),
@@ -124,7 +127,7 @@ export async function partPdf(organizationId:string,id:string){const theme=await
     ['Stock',esc(x.stock??0)],
     ...(x.min_stock_threshold!=null?[['Seuil d’alerte',esc(x.min_stock_threshold)] as [string,string]]:[]),
     ['Prix de vente HT',money(x.selling_price)],
-    ['Prix de vente TTC (TVA 20 %)',money(Number(x.selling_price||0)*1.2)],
+    [`Prix de vente TTC${vatRate>0?` (TVA ${vatRate.toLocaleString('fr-FR')} %)`:' (TVA non applicable, art. 293 B du CGI)'}`,money(Number(x.selling_price||0)*(1+vatRate/100))],
     ...((Array.isArray(x.suppliers)&&x.suppliers.length)?[['Fournisseurs (prix d’achat HT)',x.suppliers.map((s:any)=>`${esc(s.supplier||'—')} · ${money(s.purchasePrice)}`).join('  ·  ')] as [string,string]]:[]),
   ];
   return {buffer:await makePdf('FICHE PRODUIT',{name:x.name?`${o.name||''}`:o.name,activity:o.activity,siret:o.siret},rows,undefined,theme),row:x};

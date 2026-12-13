@@ -18,6 +18,11 @@ let lines=[],driver='ttc',catalogPricing=true;
 // recalcul. Remise TTC : configurée en € ou en %, appliquée via bouton dédié — le moteur la
 // déduit du TTC cible (règle comptable : HT = TTC ÷ (1 + taux), aucun arrondi intermédiaire).
 let baseTtcMain=null,discountTtc=0;
+// P0 — filet local : le brouillon est écrit dans le navigateur AVANT l'envoi différé au serveur.
+// Une fermeture d'onglet pendant les 650 ms d'attente ne perd plus la saisie.
+const LOCAL_DRAFT_KEY='aurion.quoteDraft.v1';
+const readLocalDraft=()=>{try{const raw=localStorage.getItem(LOCAL_DRAFT_KEY);return raw?JSON.parse(raw):null}catch{return null}};
+const writeLocalDraft=draft=>{try{if(draft)localStorage.setItem(LOCAL_DRAFT_KEY,JSON.stringify(draft));else localStorage.removeItem(LOCAL_DRAFT_KEY)}catch{}};
 // V2 — dernière main-d’œuvre facturée intégrée au TTC (TVA comprise). Le champ « Main-d’œuvre
 // facturée HT » n'est plus décoratif : toute modification ajuste le TTC client du delta exact,
 // sans jamais compter deux fois le montant lors d'un rechargement ou d'une édition.
@@ -102,7 +107,10 @@ export const view=()=>{
 export async function bind(){
   const $=s=>document.querySelector(s),num=s=>{const raw=String($(s)?.value??'').trim();if(!raw)return 0;const n=Number(raw.replace(',','.'));if(!Number.isFinite(n))throw new Error(`Valeur invalide : ${s.replace(/^#/,'')}`);return n};
   const editing=S.editing;
-  const q=editing||S.quoteDraft;
+  // P0 — reprise d'un brouillon local si le serveur n'en a pas (fermeture accidentelle).
+  const localDraft=editing?null:(S.quoteDraft||readLocalDraft());
+  if(!editing&&!S.quoteDraft&&localDraft){S.quoteDraft=localDraft;setTimeout(()=>toast('Brouillon local restauré après une fermeture non enregistrée.','info'),0)}
+  const q=editing||S.quoteDraft||localDraft;
   const orgBilling=S.company?.configuration_data?.billing||{};
   const documentType=editing?(q?.document_type==='invoice'?'invoice':'quote'):(S.documentType==='invoice'?'invoice':(q?.documentType==='invoice'?'invoice':'quote'));
   S.documentType=documentType;
@@ -230,6 +238,7 @@ export async function bind(){
     // 15.4.67 — le champ #targetTtc porte déjà le TOTAL (prestations cumulées) : la remise est
     // tracée à part dans le brouillon et restaurée à la reprise.
     S.quoteDraft={documentType:S.documentType,mileage_mode:$('#mileageMode')?.value||'margin',client_id:$('#qclient').value||null,intervention_address_id:$('#interventionAddressId')?.value||null,intervention:$('#intervention').value.trim(),shipping_cost:r2(num('#shipping')),mileage_km:num('#mileageKm'),mileage_rate:r2(num('#mileageClientRate')),mileage_internal_rate:r2(num('#mileageInternalRate')),mileage_client_rate:r2(num('#mileageClientRate')),mileage_total:Math.round(num('#mileageKm')*(($('#mileageMode').value==='client_price'?num('#mileageClientRate'):num('#mileageInternalRate')))*100)/100,margin_coefficient_percent:unit==='percent'?value:0,coefficient_basis:basis,coefficientUnit:unit,coefficientValue:value,invoice_address_source:$('#invoiceAddressSource')?.value||'client',billing_address_snapshot:$('#billingAddress')?.value||'',part_coefficient_percent:basis==='purchase'&&unit==='percent'?value:0,labor_coefficient_percent:basis==='margin'&&unit==='percent'?value:0,catalogPricing:catalogPricing,discountTtc:r2(discountTtc),total_ttc:r2(num('#targetTtc')),final_price_ttc:r2(num('#targetTtc')),targetNet:r2(num('#minimumProfit')),driver,labor_selling_ht:r2(num('#laborSellingHt')),labor_internal_cost_ht:r2(num('#laborInternalCostHt')),vat_rate:num('#vat'),urssaf_rate:num('#urssaf'),purchase_vat_mode:$('#purchaseVatMode')?.value||'auto',purchase_vat_rate:$('#purchaseVatRate')?.value||null,contribution_snapshot:Array.from(document.querySelectorAll('.contrib-rate')).map(x=>({name:x.dataset.name,rate:Number(x.value||0),basis:x.dataset.basis,mandatory:x.dataset.mandatory!=='false'})),serial_number:$('#deviceSerialNumber')?$('#deviceSerialNumber').value.trim():q?.serial_number||'',imei:$('#deviceImei')?$('#deviceImei').value.trim():q?.imei||'',warranty_text:$('#warrantyText').value.trim(),items:[...lines.map(l=>({label:l.label,quantity:Number(l.quantity)||1,unitCost:Number(l.unitCost)||0,unitPrice:l.unitPrice===''||l.unitPrice==null?null:Number(l.unitPrice),partId:l.partId,saleCoefficientPercent:l.saleCoefficientPercent==null?null:Number(l.saleCoefficientPercent),activityCategory:l.activityCategory||null})),...serviceExtras.filter(x=>String(x.label||'').trim()).map(x=>({label:String(x.label).trim(),quantity:1,unitCost:0,unitPrice:Number(((Number(x.price)||0)/(1+num('#vat')/100)).toFixed(2)),partId:null,saleCoefficientPercent:null,activityCategory:$('#activityCategory')?($('#activityCategory').value||null):null,kind:'service'}))]};
+    writeLocalDraft(S.quoteDraft);
     const seq=++draftSequence;
     clearTimeout(draftTimer);
     const status=$('#draft-sync-status');
@@ -238,6 +247,7 @@ export async function bind(){
     draftTimer=setTimeout(async()=>{
       try{
         await api.saveDraft(snapshot);
+        writeLocalDraft(null);
         if(seq===draftSequence&&document.querySelector('#quote-form')){const label=$('#draft-sync-status');if(label)label.textContent='Brouillon synchronisé à votre compte — reprenez-le sur votre téléphone ou votre ordinateur.';}
       }catch{
         if(seq===draftSequence&&document.querySelector('#quote-form')){const label=$('#draft-sync-status');if(label)label.textContent='Brouillon non synchronisé : gardez cette page ouverte et vérifiez votre connexion avant de la quitter.';}
@@ -426,8 +436,8 @@ Total HT : ${money(r.totalHt)} · TVA : ${money(r.totalTtc-r.totalHt)} · Total 
 ${body.documentType==='invoice'?'La facture sera enregistrée comme émise et en attente de paiement.':'Le devis reste modifiable tant qu’il n’est pas converti en facture.'}`,
         confirmLabel:editing?'Valider les modifications':'Valider la création'}))return;
       if(editing){await api.updateQuote(q.id,body);S.editing=null}
-      else {await api.createQuote({...body,sendEmail:false});S.quoteDraft=null}
-      if(!editing){try{await api.deleteDraft()}catch{} }
+      else {await api.createQuote({...body,sendEmail:false});S.quoteDraft=null;writeLocalDraft(null)}
+      if(!editing){try{await api.deleteDraft()}catch{};writeLocalDraft(null)}
       try{await api.recordQuotePattern({service:body.intervention,servicePrice:r.totalTtc,parts:items.map(x=>{const p=S.parts.find(z=>z.id===x.partId);return {name:x.label,model:p?.model,variant:p?.variant,color:p?.color,quality:p?.quality,reference:p?.reference,price:Number(x.unitCost||0)}})});}catch{}
       let refreshed=true;try{await hooks.refresh('invoices',{navigation:true})}catch{refreshed=false;hooks.show('invoices')}
       const noun=editing?'Modifications enregistrées.':(body.documentType==='invoice'?'Facture enregistrée.':'Devis enregistré. Vous pouvez maintenant choisir de l’envoyer ou de le modifier.');
