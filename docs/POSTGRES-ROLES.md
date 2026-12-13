@@ -18,6 +18,41 @@ GRANT USAGE ON SCHEMA public TO aurion_runtime;
 
 Ne pas réutiliser le rôle runtime comme propriétaire de migration. Définir les trois variables sur Render avant le déploiement. Le démarrage échoue volontairement en production si l’URL migrateur ou le nom du rôle runtime manque.
 
+## État Render constaté le 13 décembre 2026
+
+- `AURION_RUNTIME_DB_ROLE=aurion_runtime` est bien défini et les migrations accordent les
+  droits runtime à ce rôle.
+- Mais une connexion applicative active observée le 13/12/2026 utilise
+  `aurion_postgres_test_2_user`, le **rôle propriétaire** de la base de recette.
+  `DATABASE_URL` et `AURION_ADMIN_DATABASE_URL` pointent donc vers ce propriétaire.
+- Impact : les politiques RLS sont `ENABLE` mais pas `FORCE` ; un rôle propriétaire les
+  contourne. L'isolation inter-entreprises n'est pas garantie au niveau de la connexion
+  en production. Les tests locaux, eux, utilisent un rôle runtime distinct et passent.
+
+### Procédure manuelle restante (à faire avec sauvegarde vérifiée)
+
+1. Depuis une machine d'administration, faire `pg_dump "$DATABASE_URL" --no-owner -Fc`
+   vers un fichier hors Render, puis **restaurer ce dump sur une base d'essai** et vérifier
+   les tables et les nombres de lignes. Sans cette preuve, ne pas continuer.
+2. Dans la console SQL Render (rôle propriétaire), créer le rôle de connexion
+   `aurion_runtime` avec un mot de passe généré par un gestionnaire de secrets, puis
+   `GRANT CONNECT ON DATABASE <base> TO aurion_runtime;` et
+   `GRANT USAGE ON SCHEMA public TO aurion_runtime;`. Les droits sur les tables sont déjà
+   accordés par les migrations.
+3. Vérifier d'abord que `AURION_ADMIN_DATABASE_URL` est défini avec l'URL propriétaire.
+   Le health check public renvoie `outboxDeadLettered: null` le 13/12/2026, ce qui suggère
+   que cette variable est absente. Sans elle, le pool d'administration retombe sur
+   `DATABASE_URL` : si celui-ci devient le rôle runtime, la console d'administration casse.
+4. Dans Render → service `aurion` → Environment, remplacer **seulement** `DATABASE_URL`
+   par l'URL interne avec `aurion_runtime`. Garder `AURION_MIGRATION_DATABASE_URL` et
+   `AURION_ADMIN_DATABASE_URL` avec le rôle propriétaire : le pool d'administration doit
+   rester hors RLS. Ne pas changer `AURION_RUNTIME_DB_ROLE`.
+5. Redéployer. Vérifier `/health/db` (200), puis dans la console SQL que les connexions
+   applicatives utilisent `aurion_runtime`. Vérifier qu'un compte A ne lit pas les données
+   du compte B, et que la console d'administration fonctionne toujours.
+6. Retour arrière : remettre l'ancienne `DATABASE_URL` propriétaire et redéployer.
+   Aucune donnée n'est modifiée par cette bascule, seulement le rôle de connexion.
+
 ## Migration 055 : doublons de provider_session_id
 
 La migration 055 crée un index unique partiel. Si elle échoue avec des sessions dupliquées, ne pas supprimer les demandes au hasard :

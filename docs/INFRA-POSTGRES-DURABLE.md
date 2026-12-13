@@ -2,14 +2,25 @@
 
 ## Le problème
 
-Une base **PostgreSQL gratuite créée depuis le tableau de bord Render expire au bout de
-30 jours**. Render l'annonce dans sa documentation et envoie un courriel avant l'échéance.
+Une base **PostgreSQL gratuite Render expire au bout de 30 jours**. Render l'annonce dans sa documentation et envoie un courriel avant l'échéance.
 Après expiration, les données sont supprimées et le service Aurion tombe en erreur de
 connexion.
 
-`render.yaml` ne crée aucune base : `DATABASE_URL` est une variable externe (`sync: false`).
-La base actuelle est donc **soit** une base Render gratuite arrivée à échéance, **soit**
-une base externe dont l'URL n'est plus valide.
+`render.yaml` déclare la base de recette `aurion-postgres-test-2` (plan gratuit, Francfort)
+et le service y branche ses trois URL PostgreSQL. Cette base gratuite expire elle aussi.
+
+## État constaté le 13 décembre 2026
+
+- Base Render `aurion-postgres-test-2` : créée le **12/12/2026 à 18:22 UTC**, elle **expire
+  le 11/01/2027 à 18:22 UTC** (30 jours).
+- Le service `aurion` se connecte avec le rôle **propriétaire** de cette base
+  (`aurion_postgres_test_2_user`) : `DATABASE_URL`, `AURION_MIGRATION_DATABASE_URL` et
+  `AURION_ADMIN_DATABASE_URL` pointent tous vers la même URL propriétaire.
+- Conséquence : la RLS n'est pas forcée sur la connexion applicative. La séparation des
+  rôles est décrite et sa procédure manuelle est dans `docs/POSTGRES-ROLES.md`.
+- Action obligatoire avant le **11/01/2027** : migrer vers Neon, avec une sauvegarde
+  `pg_dump` vérifiée et une restauration d'essai avant toute bascule. Ne pas attendre
+  l'expiration : Render supprime les données.
 
 ## Deux solutions, un seul choix à faire
 
