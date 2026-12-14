@@ -193,4 +193,26 @@ test('contrat serveur : colonnes calcul, PATCH sans étalement du stocké, migra
   assert.match(migration, /add column if not exists base_target_ttc/);
   assert.match(migration, /add column if not exists labor_explicit/);
   assert.match(migration, /unit_price type numeric\(14,4\)/);
+  // Production : labor_selling_ht NULL = MO dérivée, le NOT NULL historique doit tomber.
+  assert.match(migration, /alter column labor_selling_ht drop not null/);
+  // Production : la reprise ne réécrit jamais une facture/avoir émis (trigger 130).
+  assert.match(migration, /document_type in \('invoice','credit_note'\)/);
+  assert.match(migration, /lower\(coalesce\(status,''\)\) not in \('draft','brouillon'\)/);
+});
+
+test('alias totalTtc et document émis non repris : instantané relu, pas de zéro silencieux', () => {
+  assert.equal(resolveQuoteCalculation({ totalTtc: 300 }, {}).targetTtc, 300);
+  assert.equal(resolveQuoteCalculation({ total_ttc: 240 }, {}).targetTtc, 240);
+  // Facture émise avant 134 : base_target_ttc NULL, discount/consumables au défaut 0,
+  // les vraies valeurs vivent dans l'instantané et doivent être relues.
+  const issued = {
+    base_target_ttc: null, final_price_ttc: 180, discount_ttc: 0, consumables_cost_ht: 0,
+    labor_explicit: false, labor_selling_ht: 50,
+    calculation_snapshot: { result: { listPriceTtc: 200, discountTtc: 20, consumablesCostHt: 7 } },
+  };
+  const r = resolveQuoteCalculation({}, issued);
+  assert.equal(r.targetTtc, 200);
+  assert.equal(r.discountTtc, 20);
+  assert.equal(r.consumablesCostHt, 7);
+  assert.equal(r.laborExplicit, false);
 });

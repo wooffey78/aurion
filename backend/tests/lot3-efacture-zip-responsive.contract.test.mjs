@@ -113,6 +113,7 @@ test('contrats : e-reporting payées, ZIP honnête, PATCH non destructifs, PDF d
   assert.match(documents, /for\(const a of activities\)/);
   const org = read('backend/src/routes/organizations.ts');
   assert.match(org, /PATCH non destructif/);
+  assert.ok(org.indexOf('const identitySupplied') < org.indexOf('const keep ='), 'identitySupplied capturé avant mutation keep()');
   assert.doesNotMatch(org, /app\.get\("\/organization"[\s\S]{0,200}syncPrimaryActivityFromOrganization/);
   const business = read('backend/src/routes/business.ts');
   assert.match(business, /autoFiscalDetect===true/);

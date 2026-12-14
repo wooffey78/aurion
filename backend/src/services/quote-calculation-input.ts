@@ -114,13 +114,14 @@ function snapshotResult(current: any): any {
 
 function storedNumber(current: any, columnKeys: string[], snapshotKeys: string[]): number | null {
   const fromColumn = present(current, ...columnKeys);
-  if (fromColumn.found && !isEmpty(fromColumn.value)) return roundMoney(fromColumn.value);
+  if (fromColumn.found && !isEmpty(fromColumn.value) && roundMoney(fromColumn.value) !== 0) return roundMoney(fromColumn.value);
   const result = snapshotResult(current);
   const fromSnapshot = present(result, ...snapshotKeys);
   if (fromSnapshot.found && !isEmpty(fromSnapshot.value)) return roundMoney(fromSnapshot.value);
   const snap = current?.calculation_snapshot;
   const fromSnapRoot = present(snap, ...snapshotKeys);
   if (fromSnapRoot.found && !isEmpty(fromSnapRoot.value)) return roundMoney(fromSnapRoot.value);
+  if (fromColumn.found && !isEmpty(fromColumn.value)) return roundMoney(fromColumn.value);
   return null;
 }
 
@@ -138,7 +139,7 @@ export function resolveQuoteCalculation(body: any, current: any = {}): ResolvedQ
     : catalogStored.found ? Boolean(catalogStored.value) : false;
 
   // --- TTC cible de base ---
-  const manual = present(body, 'finalPriceTtc', 'final_price_ttc');
+  const manual = present(body, 'finalPriceTtc', 'final_price_ttc', 'totalTtc', 'total_ttc');
   let targetTtc: number | null = null;
   let targetSource: ResolvedQuoteCalculation['targetSource'] = 'none';
   if (manual.found && !isEmpty(manual.value)) {
@@ -151,7 +152,8 @@ export function resolveQuoteCalculation(body: any, current: any = {}): ResolvedQ
     // (le moteur construit alors le prix depuis les coûts + main-d'œuvre explicite).
     targetSource = catalogPricing ? 'catalog' : 'none';
   } else {
-    const stored = storedNumber(current, ['base_target_ttc', 'final_price_ttc'], ['listPriceTtc', 'baseTargetTtc']);
+    const stored = storedNumber(current, ['base_target_ttc'], ['listPriceTtc', 'baseTargetTtc'])
+      ?? storedNumber(current, ['final_price_ttc'], []);
     if (stored !== null && stored > 0) {
       targetTtc = stored;
       targetSource = 'stored';

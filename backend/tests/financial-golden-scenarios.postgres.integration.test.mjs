@@ -351,9 +351,9 @@ test('facture → acompte → paiement partiel → solde → SAV → notes de fr
       money(novembre.revenueHt, 1718, 'Comptabilité — CA HT (dont avoir SAV de −60)');
       money(novembre.vat, 325.6, 'Comptabilité — TVA collectée');
       money(novembre.revenueHt + novembre.vat, paiementsTotal - 60, 'Comptabilité — CA HT + TVA = encaissements − avoir SAV');
-      // En mode « client_price », le kilométrage est refacturé : le coût interne de 54 € n’est pas
-      // ajouté aux achats (seul le mode « margin » le compte comme coût direct).
-      money(novembre.purchases, 1050, 'Comptabilité — achats HT (coûts internes + notes de frais)');
+      // Lot 2 : le coût km interne (54 € facture A client_price + 50 € facture B margin)
+      // est une charge réelle comptée dans les achats, quel que soit le mode de refacturation.
+      money(novembre.purchases, 1104, 'Comptabilité — achats HT (coûts internes + notes de frais)');
       money(novembre.purchaseVat, 165, 'Comptabilité — TVA déductible (pièces + notes de frais)');
       money(novembre.expenseReports, 145, 'Comptabilité — notes de frais HT');
       money(novembre.mileage, 78, 'Comptabilité — seul le kilométrage client est facturé');
@@ -376,7 +376,7 @@ test('facture → acompte → paiement partiel → solde → SAV → notes de fr
       money(csvB['Frais km'], 0, 'CSV — le coût km en marge n’est pas présenté comme facturé');
       money(csvA['€/km'], 0.65, 'CSV — taux client de la facture A');
       money(csvB['€/km'], 0.5, 'CSV — taux interne de la facture B');
-      money(csvA['Frais km internes'], 0, 'CSV — le coût km client n’est pas ajouté aux coûts directs');
+      money(csvA['Frais km internes'], 54, 'CSV — coût km interne facture A (120 km × 0,45) compté en charge');
       money(csvB['Frais km internes'], 50, 'CSV — coût km interne de la facture B visible une seule fois');
       assert.equal(csvA['Mode km'], 'Client');
       assert.equal(csvB['Mode km'], 'Marge');

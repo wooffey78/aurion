@@ -58,6 +58,9 @@ export async function organizationRoutes(app: FastifyInstance) {
     if (!before) return reply.code(404).send({ error: "NOT_FOUND" });
     // Lot 3 — PATCH non destructif : absent = conservé ; chaîne vide explicite = effacement
     // des seuls champs facultatifs. name/activity vides sont refusés par le schéma.
+    // Capturer les champs d'identité fournis AVANT la mutation keep() ci-dessous,
+    // sinon identitySupplied serait toujours vrai (d === parsed.data).
+    const identitySupplied = ['name','activity','customActivity','legalForm','siren','siret','address','postalCode','city'].some(k => (parsed.data as any)[k] !== undefined);
     const keep = (value: unknown, current: unknown) => value === undefined ? (current ?? "") : value;
     (d as any).name = keep(d.name, before.name);
     (d as any).activity = keep(d.activity, before.activity);
@@ -151,7 +154,6 @@ export async function organizationRoutes(app: FastifyInstance) {
         );
       }
     }
-    const identitySupplied = ['name','activity','customActivity','legalForm','siren','siret','address','postalCode','city'].some(k => (parsed.data as any)[k] !== undefined);
     if (identitySupplied) await syncPrimaryActivityFromOrganization(request.auth!.organizationId, { forceIdentity: true });
     if ((d as any).configurationData !== undefined) await applyConfigurationQuestionnaire(request.auth!.organizationId, (d as any).configurationData);
     const fresh = await query(
