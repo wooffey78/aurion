@@ -14,8 +14,17 @@ export const storageSection=()=>`<section class="panel stack settings-section" i
   <div class="section-title"><div><h2>Stockage des documents</h2><small>Vos documents sont enregistrés dans votre cloud personnel. Aurion ne facture aucun stockage.</small></div><span class="chip" id="storage-chip">…</span></div>
   <div id="storage-body"><p class="muted" role="status">Chargement de l’état du stockage…</p></div>
 </section>
-<section class="panel stack settings-section" id="settings-logo" data-settings-text="logo image entreprise documents signature">
-  <div class="section-title"><div><h2>Logo de l’entreprise</h2><small>Facultatif : PNG ou JPEG, 2 Mo au maximum. Le SVG et le WebP ne sont pas acceptés — le WebP ne peut pas être affiché sur les documents PDF, DOCX et ODT.</small></div></div>
+<section class="panel stack settings-section" id="settings-logo" data-settings-text="logo image entreprise activité documents signature">
+  <div class="section-title"><div><h2>Logos par activité</h2><small>Chaque activité peut avoir son propre logo (devis, factures, signature e-mail, export comptable). Sans logo propre, le logo de l’entreprise ci-dessous est utilisé. PNG ou JPEG, 2 Mo au maximum — le SVG et le WebP ne sont pas acceptés sur les documents PDF, DOCX et ODT.</small></div></div>
+  <div class="activity-logo-grid">${(S.activities||[]).filter(a=>a.active!==false).map(a=>`
+    <article class="activity-logo-card" data-activity-logo="${e(a.id)}">
+      <h3>${e(a.name||'Activité')}</h3>
+      <div class="ob-logo-preview activity-logo-preview"><span class="muted">${a.has_logo?'Chargement…':'Logo de l’entreprise (repli)'}</span></div>
+      <form class="stack activity-logo-form"><label class="field"><span>Choisir une image</span><input type="file" accept="image/png,image/jpeg" aria-label="Logo de l’activité ${e(a.name||'')}"></label>
+      <div class="button-row"><button type="submit" class="btn primary">Enregistrer</button><button type="button" class="btn secondary activity-logo-remove" ${a.has_logo?'':'hidden'}>Retirer</button></div>
+      <p class="help activity-logo-status" role="status" aria-live="polite"></p></form>
+    </article>`).join('')||'<p class="muted">Aucune activité active.</p>'}</div>
+  <div class="section-title"><div><h3>Logo de l’entreprise (repli)</h3><small>Utilisé par les activités sans logo propre.</small></div></div>
   <div class="ob-logo"><div class="ob-logo-preview" id="settings-logo-preview"><span class="muted">${S.company?.has_logo?'Chargement…':'Aucun logo'}</span></div>
   <form id="settings-logo-form" class="stack"><label class="field" for="settings-logo-file"><span>Choisir une image</span><input id="settings-logo-file" type="file" accept="image/png,image/jpeg"></label><div class="button-row"><button type="submit" class="btn primary">Enregistrer le logo</button><button type="button" class="btn secondary" id="settings-logo-remove" ${S.company?.has_logo?'':'hidden'}>Supprimer le logo</button></div><p class="help" id="settings-logo-status" role="status" aria-live="polite"></p></form></div>
 </section>`;
@@ -55,6 +64,22 @@ async function paint(status){
   root.querySelectorAll('[data-discard]').forEach(b=>b.addEventListener('click',async()=>{if(!await askConfirm({title:'Retirer ce document de la file ?',message:'S’il n’a pas été synchronisé, la copie présente sur cet appareil sera définitivement perdue.',confirmLabel:'Retirer',danger:true}))return;await discardQueueItem(b.dataset.discard);paint(await api.cloudStatus().catch(()=>st))}));
 }
 
+async function bindActivityLogos(){
+  for(const card of document.querySelectorAll('[data-activity-logo]')){
+    const id=card.dataset.activityLogo,preview=card.querySelector('.activity-logo-preview'),status=card.querySelector('.activity-logo-status'),remove=card.querySelector('.activity-logo-remove'),form=card.querySelector('.activity-logo-form');
+    const activity=(S.activities||[]).find(a=>a.id===id);
+    const show=async()=>{
+      try{const r=await api.activityLogo(id);if(!r.ok)throw 0;preview.innerHTML=`<img alt="Logo de l’activité" src="${URL.createObjectURL(await r.blob())}">`;remove.hidden=false}
+      catch{preview.innerHTML='<span class="muted">Logo de l’entreprise (repli)</span>';remove.hidden=true}
+    };
+    if(activity?.has_logo)show();
+    form?.addEventListener('submit',async ev=>{ev.preventDefault();const f=form.querySelector('input[type=file]')?.files?.[0];if(!f){status.textContent='Choisissez une image.';return}if(!['image/png','image/jpeg'].includes(f.type)||f.size>2*1024*1024){status.textContent='Image PNG ou JPEG de 2 Mo maximum — le WebP ne peut pas être affiché sur les documents.';return}try{await api.uploadActivityLogo(id,f);if(activity)activity.has_logo=true;status.textContent='Logo de l’activité enregistré.';toast('Logo de l’activité enregistré.','success');show()}catch(x){status.textContent=x.message}});
+    remove?.addEventListener('click',async()=>{
+      if(!await askConfirm({title:'Retirer le logo de cette activité ?',message:'Les nouveaux documents de cette activité utiliseront le logo de l’entreprise. Les documents déjà émis ne sont pas modifiés.',confirmLabel:'Retirer le logo',danger:true}))return;
+      try{await api.deleteActivityLogo(id);if(activity)activity.has_logo=false;status.textContent='Logo retiré : repli sur le logo de l’entreprise.';show()}catch(x){status.textContent=x.message}});
+  }
+}
+
 async function bindLogo(){
   const preview=document.querySelector('#settings-logo-preview'),status=document.querySelector('#settings-logo-status'),remove=document.querySelector('#settings-logo-remove');
   if(!preview)return;
@@ -69,6 +94,7 @@ async function bindLogo(){
 
 export async function bindStorage(){
   bindLogo();
+  bindActivityLogos();
   let status=null;
   try{status=await api.cloudStatus()}catch{}
   await paint(status);

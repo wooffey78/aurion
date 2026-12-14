@@ -11,6 +11,7 @@ import {fileURLToPath} from 'node:url';
 const read = p => readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
 const business = read('backend/src/routes/business.ts');
 const accounting = read('backend/src/services/accounting.ts');
+const collected = read('backend/src/services/collected-revenue.ts');
 const other = read('assets/js/pages/dash/other.js');
 const quote = read('assets/js/pages/dash/quote.js');
 const suggest = read('assets/js/core/suggest.js');
@@ -101,10 +102,10 @@ test('8 — le téléversement de modèles personnels est supprimé (UI, API, ro
 
 test('9 — comptabilité croisée : les factures payées sans ligne de paiement alimentent les encarts', () => {
   // Le moteur mensuel unionne les paiements détaillés et les factures payées (Excel, saisie directe).
-  assert.match(accounting, /with payment_rows as \(/);
-  assert.match(accounting, /q\.payment_status in \('paid','partially_paid'\) and coalesce\(q\.amount_paid,0\)>0/);
-  assert.match(accounting, /not exists\(select 1 from invoice_payments p2 where p2\.quote_id=q\.id\)/);
-  assert.match(accounting, /coalesce\(q\.paid_at,q\.updated_at,q\.created_at\) paid_at/);
+  assert.match(accounting, /collectedPaymentsCte/); assert.match(accounting, /payment_rows as \(/);
+  assert.match(collected, /q\.payment_status in \('paid','partially_paid'\) and coalesce\(q\.amount_paid,0\)>0/);
+  assert.match(collected, /not exists\(select 1 from invoice_payments p2 where p2\.quote_id=q\.id\)/);
+  assert.match(collected, /coalesce\(q\.paid_at,q\.updated_at,q\.created_at\) paid_at/);
   // « Factures encaissées » utilise la même union (jamais de double comptage).
   assert.match(business, /select count\(distinct quote_id\)::int n from \(/);
   // La synchronisation des encarts transmet l'activité sélectionnée (fini l'écrasement par une autre activité).

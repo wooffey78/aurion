@@ -14,7 +14,7 @@ function clean(v:any){if(v==null)return '';const s=String(v).trim();return NULLI
 function esc(v:any){return clean(v)}
 /** Thème de l'organisation, partagé par TOUS les documents PDF (devis, factures, fiches). */
 async function documentTheme(organizationId:string){const row=(await query('select quote_template_style from document_themes where organization_id=$1',[organizationId])).rows[0];return themeForDocumentStyle(row?.quote_template_style)}
-async function makePdf(title:string,org:any,rows:Array<[string,string]>,total?:string,theme?:{accent:string;dark:string;font:string}){
+async function makePdf(title:string,org:any,rows:Array<[string,string]>,total?:string,theme?:{accent:string;dark:string;font:string},issuedAt?:any){
  const t=theme||themeForDocumentStyle('aurion-classic');
  const FR=t.font==='serif'?'Times-Roman':'Helvetica',FB=t.font==='serif'?'Times-Bold':'Helvetica-Bold';
  const PDFDocument=await pdfkit();return new Promise<Buffer>((resolve,reject)=>{const doc=new PDFDocument({size:'A4',margin:48});const chunks:Buffer[]=[];doc.on('data',(c:Buffer)=>chunks.push(c));doc.on('end',()=>resolve(Buffer.concat(chunks)));doc.on('error',reject);const left=48,right=547,width=499;
@@ -25,7 +25,7 @@ async function makePdf(title:string,org:any,rows:Array<[string,string]>,total?:s
  if(total){y+=14;if(y+70>780){doc.addPage();y=54}doc.roundedRect(left,y,width,60,9).fill('#e8f3ff');doc.fillColor('#0f172a').font(FB).fontSize(12).text('TOTAL TTC',left+18,y+21);doc.fillColor(t.accent).font(FB).fontSize(18).text(total,right-170,y+18,{width:150,align:'right'});y+=80}
  doc.moveTo(left,y).lineTo(right,y).stroke('#e2e8f0');doc.fillColor('#64748b').font(FR).fontSize(7.5).text('Aurion · Document commercial · Les paramètres fiscaux et sociaux restent sous le contrôle de l’entreprise.',left,y+12,{width:width,align:'center'});doc.end();})}
 
-export async function quotePdf(organizationId:string,id:string){const theme=await documentTheme(organizationId);const q=await query(`select q.*,c.name client_name,c.email client_email,c.phone client_phone,c.address client_address,o.name company_name,o.activity company_activity,o.siret,a.name activity_name,a.cgv_text activity_cgv,src.number source_invoice_number from quotes q left join clients c on c.id=q.client_id join organizations o on o.id=q.organization_id left join activities a on a.id=q.activity_id left join quotes src on src.id=q.reverses_document_id and src.organization_id=q.organization_id where q.id=$1 and q.organization_id=$2`,[id,organizationId]);if(!q.rowCount)throw new Error('NOT_FOUND');const x=q.rows[0];const title=x.document_type==='invoice'?`FACTURE ${x.number}`:x.document_type==='credit_note'?`AVOIR ${x.number}`:`DEVIS ${x.number}`;
+export async function quotePdf(organizationId:string,id:string){const theme=await documentTheme(organizationId);const q=await query(`select q.*,c.name client_name,c.email client_email,c.phone client_phone,c.address client_address,o.name company_name,o.activity company_activity,o.siret,a.name activity_name,a.cgv_text activity_cgv,src.number source_invoice_number,coalesce((select sum(ir.penalty_amount) from invoice_reminders ir where ir.quote_id=q.id),0) total_penalty_amount,coalesce((select sum(cn.total_ttc) from quotes cn where cn.organization_id=q.organization_id and cn.reverses_document_id=q.id and cn.document_type='credit_note' and lower(coalesce(cn.status,'')) not in ('draft','brouillon','canceled','cancelled','annulé','annule','void','deleted')),0) credit_total from quotes q left join clients c on c.id=q.client_id join organizations o on o.id=q.organization_id left join activities a on a.id=q.activity_id left join quotes src on src.id=q.reverses_document_id and src.organization_id=q.organization_id where q.id=$1 and q.organization_id=$2`,[id,organizationId]);if(!q.rowCount)throw new Error('NOT_FOUND');const x=q.rows[0];const title=x.document_type==='invoice'?`FACTURE ${x.number}`:x.document_type==='credit_note'?`AVOIR ${x.number}`:`DEVIS ${x.number}`;
  // Le document remis au CLIENT ne montre jamais le prix d'achat fournisseur, la marge ni
  // un coût interne. Seules les lignes vendues, le total HT, la TVA et le TTC figurent.
  const items=(await query('select label,quantity,unit_price from quote_items where quote_id=$1 order by position',[id])).rows;
@@ -37,7 +37,16 @@ export async function quotePdf(organizationId:string,id:string){const theme=awai
  if(x.document_type==='credit_note'){rows.push(['Facture rectifiée',esc(x.source_invoice_number||'')],['Motif de l’avoir',esc(x.intervention||'')]);}
  rows.push(['Adresse',esc(x.billing_address_snapshot||x.client_address||'')]);
  if(x.intervention_address_snapshot)rows.push(['Adresse d’intervention',esc(x.intervention_address_snapshot)]);
- rows.push(['Intervention',esc(x.intervention||'')],...lines,['Livraison HT',Number(x.shipping_cost||0)>0?money(x.shipping_cost):''],['Total HT',money(x.total_ht)],['TVA',vatLine],['Garantie',esc(x.warranty_text||'')],['CGV',esc(x.cgv_snapshot||x.activity_cgv||'')]);return {buffer:await makePdf(title,{name:x.company_name,activity:x.company_activity,siret:x.siret},rows,money(x.total_ttc),theme),row:x}}
+ // Lot 3 — même montant dû que l'écran/PDF natif ; shipping_cost (achat) jamais affiché.
+ const penalty=Number(x.total_penalty_amount||0),paid=x.document_type==='invoice'?Number(x.amount_paid||0):0,credit=x.document_type==='invoice'?Number(x.credit_total||0):0;
+ const due=Math.max(0,Number(x.total_ttc||0)+penalty-paid-credit);
+ rows.push(['Intervention',esc(x.intervention||'')],...lines,['Total HT',money(x.total_ht)],['TVA',vatLine],['Total TTC',money(x.total_ttc)]);
+ if(penalty>0)rows.push(['Majorations de retard',money(penalty)]);
+ if(paid>0)rows.push(['Déjà réglé','− '+money(paid)]);
+ if(credit>0)rows.push(['Avoirs émis','− '+money(credit)]);
+ if(x.document_type==='invoice')rows.push(['Reste à régler TTC',money(due)]);
+ rows.push(['Garantie',esc(x.warranty_text||'')],['CGV',esc(x.cgv_snapshot||x.activity_cgv||'')]);
+ return {buffer:await makePdf(title,{name:x.activity_name||x.company_name,activity:x.company_activity,siret:x.siret},rows,money(x.document_type==='invoice'?due:x.total_ttc),theme,x.created_at),row:x}}
 export async function clientPdf(organizationId:string,id:string){
   const sum=await clientSummary(organizationId,id);if(!sum)throw new Error('NOT_FOUND');
   const o=(await query('select name,activity,siret from organizations where id=$1',[organizationId])).rows[0]||{};

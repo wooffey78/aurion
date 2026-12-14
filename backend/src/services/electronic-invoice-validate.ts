@@ -55,6 +55,9 @@ export function validateUbl(xml: string, expected: {
   grossTotal: number;
   vatRate: number;
   lineCount: number;
+  prepaidAmount?: number;
+  allowanceAmount?: number;
+  currency?: string;
 }): EinvoiceValidationResult {
   const issues: EinvoiceValidationIssue[] = [];
   const fail = (rule: string, message: string) => issues.push({ rule, message });
@@ -109,42 +112,66 @@ export function validateUbl(xml: string, expected: {
     }
   }
   if (expected.deliveryAddress?.trim()) {
-    const deliveryLines = asArray(invoice['cac:Delivery']?.['cac:DeliveryLocation']?.['cac:Address']?.['cac:AddressLine']).map((l: any) => text(l?.['cbc:Line'])).filter(Boolean);
+    const deliveryAddr = invoice['cac:Delivery']?.['cac:DeliveryLocation']?.['cac:Address'] ?? {}; const deliveryLines = [text(deliveryAddr?.['cbc:StreetName']), text(deliveryAddr?.['cbc:CityName'])].filter(Boolean);
     if (!deliveryLines.length) fail('FR-MENTION-LIVRAISON', 'Adresse de livraison absente alors qu’elle a été fournie.');
   } else if (invoice['cac:Delivery']) {
     fail('FR-MENTION-LIVRAISON', 'Bloc de livraison présent sans adresse de livraison.');
   }
 
+  // Lot 3 — structure XSD : TaxTotal (⊃ TaxSubtotal) avant LegalMonetaryTotal avant InvoiceLine.
+  const idxTaxTotal = xml.indexOf('<cac:TaxTotal>');
+  const idxLegal = xml.indexOf('<cac:LegalMonetaryTotal>');
+  const idxLine = xml.indexOf('<cac:InvoiceLine>');
+  if (!(idxTaxTotal >= 0 && idxLegal > idxTaxTotal && (idxLine === -1 || idxLine > idxLegal))) {
+    fail('UBL_ORDER', 'Ordre UBL invalide : TaxTotal, puis LegalMonetaryTotal, puis InvoiceLine attendus.');
+  }
+  if (invoice['cac:TaxSubtotal'] !== undefined) fail('UBL_ORDER', 'cac:TaxSubtotal hors de cac:TaxTotal (invalide XSD).');
+
   // Arithmétique EN 16931
   const lines = asArray(invoice['cac:InvoiceLine']);
   if (expected.lineCount > 0 && lines.length !== expected.lineCount) fail('BG-25', `Nombre de lignes inattendu (${lines.length} ≠ ${expected.lineCount}).`);
   const lineNetSum = lines.reduce((sum: number, l: any) => sum + CENT(l?.['cbc:LineExtensionAmount']), 0);
-  const taxable = CENT(invoice['cac:LegalMonetaryTotal']?.['cbc:TaxExclusiveAmount']);
-  const gross = CENT(invoice['cac:LegalMonetaryTotal']?.['cbc:TaxInclusiveAmount']);
-  const payable = CENT(invoice['cac:LegalMonetaryTotal']?.['cbc:PayableAmount']);
+  const legal = invoice['cac:LegalMonetaryTotal'] ?? {};
+  const lineExtension = CENT(legal?.['cbc:LineExtensionAmount']);
+  const taxable = CENT(legal?.['cbc:TaxExclusiveAmount']);
+  const gross = CENT(legal?.['cbc:TaxInclusiveAmount']);
+  const payable = CENT(legal?.['cbc:PayableAmount']);
+  const prepaid = legal?.['cbc:PrepaidAmount'] === undefined ? 0 : CENT(legal['cbc:PrepaidAmount']);
+  const allowanceTotal = legal?.['cbc:AllowanceTotalAmount'] === undefined ? 0 : CENT(legal['cbc:AllowanceTotalAmount']);
   const vatTotal = CENT(invoice['cac:TaxTotal']?.['cbc:TaxAmount']);
-  if (lineNetSum !== taxable) fail('BR-CO-10', `Somme des lignes (${lineNetSum / 100}) ≠ base HT (${taxable / 100}).`);
+  if (lineNetSum !== lineExtension) fail('BR-CO-10', `Somme des lignes (${lineNetSum / 100}) ≠ LineExtensionAmount (${lineExtension / 100}).`);
+  if (lineNetSum - allowanceTotal !== taxable) fail('BR-CO-11', 'Σ lignes − remises ≠ base HT.');
   if (taxable !== CENT(expected.netTotal)) fail('BR-CO-11', 'Base HT différente du total attendu.');
-  const subtotal = (asArray(invoice['cac:TaxSubtotal'])[0] ?? {}) as any;
+  if (prepaid !== CENT(expected.prepaidAmount || 0)) fail('BT-113', 'Montant déjà payé différent du montant attendu.');
+  if (allowanceTotal !== CENT(expected.allowanceAmount || 0)) fail('BG-20', 'Remise documentaire différente du montant attendu.');
+  const subtotal = (asArray(invoice['cac:TaxTotal']?.['cac:TaxSubtotal'])[0] ?? {}) as any;
   const subtotalBasis = CENT(subtotal?.['cbc:TaxableAmount']);
   const subtotalVat = CENT(subtotal?.['cbc:TaxAmount']);
   if (subtotalBasis !== taxable) fail('BR-CO-13', 'Base de la ventilation TVA ≠ base HT.');
   if (subtotalVat !== vatTotal) fail('BR-CO-14', 'TVA de la ventilation ≠ TVA totale.');
   const category = text(subtotal?.['cac:TaxCategory']?.['cbc:ID']);
   const percent = CENT(subtotal?.['cac:TaxCategory']?.['cbc:Percent']);
+  // BT-151 : catégorie TVA sur chaque ligne ; BT-31 : TVA vendeur en catégorie S.
+  for (const l of lines as any[]) {
+    const lineCat = text(l?.['cac:Item']?.['cac:ClassifiedTaxCategory']?.['cbc:ID']);
+    if (lineCat !== category) { fail('BT-151', 'Catégorie de TVA de ligne absente ou différente de la ventilation.'); break; }
+  }
   if (category === 'S') {
+    const sellerVat = text(seller?.['cac:PartyTaxScheme']?.['cbc:CompanyID']);
+    if (!/^FR[0-9A-Z]{2}\d{9}$/.test(sellerVat)) fail('BT-31', 'Identifiant TVA vendeur absent ou invalide en catégorie S.');
     if (percent !== CENT(expected.vatRate)) fail('BR-CO-17', 'Taux de la ventilation TVA différent du taux attendu.');
     const recomputed = Math.round(taxable * expected.vatRate / 100) / 100;
     if (Math.abs(recomputed - vatTotal / 100) > 0.02) fail('BR-CO-17', `TVA calculée (${recomputed.toFixed(2)}) ≠ TVA déclarée (${vatTotal / 100}).`);
   } else if (category === 'E') {
     if (percent !== 0) fail('BR-CO-17', 'Catégorie E avec taux non nul.');
+    if (vatTotal !== 0) fail('BR-E-09', 'Catégorie E (franchise 293 B) avec TVA non nulle.');
     const reason = text(subtotal?.['cac:TaxCategory']?.['cbc:TaxExemptionReason']);
     if (!reason.includes('293 B')) fail('BR-E-10', 'Motif d’exonération « TVA non applicable, art. 293 B du CGI » absent.');
   } else {
     fail('BG-23', 'Catégorie de TVA inattendue.');
   }
   if (gross !== vatTotal + taxable) fail('BR-CO-15', 'Total TTC ≠ HT + TVA.');
-  if (payable !== gross) fail('BR-CO-16', 'Montant à payer ≠ total TTC.');
+  if (payable !== gross - prepaid) fail('BR-CO-16', 'Montant à payer ≠ TTC − déjà payé.');
   if (gross !== CENT(expected.grossTotal)) fail('BR-CO-16', 'Total TTC différent du total attendu.');
 
   return { ok: issues.length === 0, issues };
@@ -161,6 +188,9 @@ export function validateCii(xml: string, expected: {
   grossTotal: number;
   vatRate: number;
   lineCount: number;
+  prepaidAmount?: number;
+  allowanceAmount?: number;
+  currency?: string;
 }): EinvoiceValidationResult {
   const issues: EinvoiceValidationIssue[] = [];
   const fail = (rule: string, message: string) => issues.push({ rule, message });
@@ -221,39 +251,57 @@ export function validateCii(xml: string, expected: {
   }
   if (expected.deliveryAddress?.trim()) {
     const shipTo = root['rsm:SupplyChainTradeTransaction']?.['ram:ApplicableHeaderTradeDelivery']?.['ram:ShipToTradeParty'];
-    const deliveryLines = [text(shipTo?.['ram:PostalTradeAddress']?.['ram:LineOne']), text(shipTo?.['ram:PostalTradeAddress']?.['ram:LineTwo'])].filter(Boolean);
+    const deliveryLines = [text(shipTo?.['ram:PostalTradeAddress']?.['ram:LineOne']), text(shipTo?.['ram:PostalTradeAddress']?.['ram:CityName'])].filter(Boolean);
     if (!deliveryLines.length) fail('FR-MENTION-LIVRAISON', 'Adresse de livraison absente alors qu’elle a été fournie.');
   }
+
+  // Lot 3 — structure CII : produit après règlement de ligne, devise du règlement présente.
+  const idxProduct = xml.indexOf('<ram:SpecifiedTradeProduct>');
+  const idxLineSettlement = xml.indexOf('<ram:SpecifiedLineTradeSettlement>');
+  if (idxProduct >= 0 && idxLineSettlement >= 0 && idxProduct < idxLineSettlement) {
+    fail('CII_ORDER', 'SpecifiedTradeProduct avant SpecifiedLineTradeSettlement (ordre CII invalide).');
+  }
+  const settlement = root['rsm:SupplyChainTradeTransaction']?.['ram:ApplicableHeaderTradeSettlement'] ?? {};
+  const currency = text(settlement?.['ram:InvoiceCurrencyCode']);
+  if (!/^[A-Z]{3}$/.test(currency)) fail('BT-5', 'InvoiceCurrencyCode absent du règlement CII.');
+  else if (expected.currency && currency !== expected.currency) fail('BT-5', 'Devise CII différente de la devise attendue.');
 
   // Arithmétique
   const transaction = root['rsm:SupplyChainTradeTransaction'];
   const lines = asArray(transaction?.['ram:IncludedSupplyChainTradeLineItem']);
   if (expected.lineCount > 0 && lines.length !== expected.lineCount) fail('BG-25', `Nombre de lignes inattendu (${lines.length} ≠ ${expected.lineCount}).`);
   const lineNetSum = lines.reduce((sum: number, l: any) => sum + CENT(l?.['ram:SpecifiedLineTradeSettlement']?.['ram:SpecifiedTradeSettlementLineMonetarySummation']?.['ram:LineTotalAmount']), 0);
-  const summation = transaction?.['ram:ApplicableHeaderTradeSettlement']?.['ram:SpecifiedTradeSettlementHeaderMonetarySummation'];
+  const summation = settlement?.['ram:SpecifiedTradeSettlementHeaderMonetarySummation'];
   const basis = CENT(summation?.['ram:TaxBasisTotalAmount']);
   const vatTotal = CENT(summation?.['ram:TaxTotalAmount']);
   const grand = CENT(summation?.['ram:GrandTotalAmount']);
   const due = CENT(summation?.['ram:DuePayableAmount']);
-  if (lineNetSum !== basis) fail('BR-CO-10', `Somme des lignes (${lineNetSum / 100}) ≠ base HT (${basis / 100}).`);
+  const prepaid = summation?.['ram:TotalPrepaidAmount'] === undefined ? 0 : CENT(summation['ram:TotalPrepaidAmount']);
+  const allowanceTotal = summation?.['ram:AllowanceTotalAmount'] === undefined ? 0 : CENT(summation['ram:AllowanceTotalAmount']);
+  if (lineNetSum - allowanceTotal !== basis) fail('BR-CO-10', `Σ lignes − remises (${(lineNetSum - allowanceTotal) / 100}) ≠ base HT (${basis / 100}).`);
   if (basis !== CENT(expected.netTotal)) fail('BR-CO-11', 'Base HT différente du total attendu.');
-  const tax = transaction?.['ram:ApplicableHeaderTradeSettlement']?.['ram:ApplicableTradeTax'];
+  if (prepaid !== CENT(expected.prepaidAmount || 0)) fail('BT-113', 'Montant déjà payé différent du montant attendu.');
+  if (allowanceTotal !== CENT(expected.allowanceAmount || 0)) fail('BG-20', 'Remise documentaire différente du montant attendu.');
+  const tax = settlement?.['ram:ApplicableTradeTax'];
   const taxCategory = text(tax?.['ram:CategoryCode']);
   const taxPercent = CENT(tax?.['ram:RateApplicablePercent']);
   if (CENT(tax?.['ram:BasisAmount']) !== basis) fail('BR-CO-13', 'Base de la ventilation TVA ≠ base HT.');
   if (CENT(tax?.['ram:CalculatedAmount']) !== vatTotal) fail('BR-CO-14', 'TVA de la ventilation ≠ TVA totale.');
   if (taxCategory === 'S') {
+    const sellerVat = text(seller?.['ram:SpecifiedTaxRegistration']?.['ram:ID']);
+    if (!/^FR[0-9A-Z]{2}\d{9}$/.test(sellerVat)) fail('BT-31', 'Identifiant TVA vendeur absent ou invalide en catégorie S.');
     if (taxPercent !== CENT(expected.vatRate)) fail('BR-CO-17', 'Taux de la ventilation TVA différent du taux attendu.');
     const recomputed = Math.round(basis * expected.vatRate / 100) / 100;
     if (Math.abs(recomputed - vatTotal / 100) > 0.02) fail('BR-CO-17', `TVA calculée (${recomputed.toFixed(2)}) ≠ TVA déclarée (${vatTotal / 100}).`);
   } else if (taxCategory === 'E') {
     if (taxPercent !== 0) fail('BR-CO-17', 'Catégorie E avec taux non nul.');
+    if (vatTotal !== 0) fail('BR-E-09', 'Catégorie E (franchise 293 B) avec TVA non nulle.');
     if (!text(tax?.['ram:ExemptionReason']).includes('293 B')) fail('BR-E-10', 'Motif d’exonération « TVA non applicable, art. 293 B du CGI » absent.');
   } else {
     fail('BG-23', 'Catégorie de TVA inattendue.');
   }
   if (grand !== basis + vatTotal) fail('BR-CO-15', 'Total TTC ≠ HT + TVA.');
-  if (due !== grand) fail('BR-CO-16', 'Montant à payer ≠ total TTC.');
+  if (due !== grand - prepaid) fail('BR-CO-16', 'Montant à payer ≠ TTC − déjà payé.');
   if (grand !== CENT(expected.grossTotal)) fail('BR-CO-16', 'Total TTC différent du total attendu.');
 
   return { ok: issues.length === 0, issues };

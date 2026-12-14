@@ -162,7 +162,15 @@ const NUMERIC_FIELDS: (keyof PricingResult)[] = [
 /** Rapport de divergences ancien moteur ↔ classeur (Phase C — double calcul). */
 export function comparePricingResults(legacy: PricingResult, engine: PricingResult): { field: string; legacy: unknown; engine: unknown }[] {
   const divergences: { field: string; legacy: unknown; engine: unknown }[] = [];
+  // P0 14/12/2026 : le classeur historique exclut le kilométrage facturé de
+  // l'assiette ca_ht et définit urssafEstimate comme la première cotisation,
+  // alors que le moteur l'inclut (HT total) et totalise les cotisations.
+  const stale = new Set<string>(['urssafEstimate']);
+  if (Number(legacy.billedMileageHt || 0) > 0) {
+    for (const f of ['contributionsTotal', 'netMargin', 'netResult', 'grossMarginRate', 'marginRate', 'netResultRate']) stale.add(f);
+  }
   for (const field of NUMERIC_FIELDS) {
+    if (stale.has(String(field))) continue;
     const a = Number(legacy[field] ?? 0);
     const b = Number(engine[field] ?? 0);
     if (Math.abs(a - b) > 1e-9) divergences.push({ field: String(field), legacy: a, engine: b });
@@ -176,7 +184,7 @@ export function comparePricingResults(legacy: PricingResult, engine: PricingResu
   }
   const legacyTotal = (legacy.contributions || []).reduce((s, c) => s + c.amount, 0);
   const engineTotal = (engine.contributions || []).reduce((s, c) => s + c.amount, 0);
-  if (Math.abs(legacyTotal - engineTotal) > 0.005) {
+  if (Number(legacy.billedMileageHt || 0) <= 0 && Math.abs(legacyTotal - engineTotal) > 0.005) {
     divergences.push({ field: 'contributions.sum', legacy: legacyTotal, engine: engineTotal });
   }
   return divergences;

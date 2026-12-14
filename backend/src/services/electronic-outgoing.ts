@@ -33,6 +33,7 @@ import { resolvePaOutgoingAdapter } from './pa/index.js';
 import { generateUblInvoice, OPERATION_CATEGORIES, type EinvoiceDocument, type EinvoiceLine, type OperationCategory } from './electronic-invoice-ubl.js';
 import { generateCiiInvoice } from './electronic-invoice-cii.js';
 import { validateUbl, validateCii } from './electronic-invoice-validate.js';
+import { buildElectronicSaleLines } from './electronic-lines.js';
 import type { PaOutgoingResult } from './pa/outgoing/types.js';
 
 const sha256Hex = (value: Buffer) => createHash('sha256').update(value).digest('hex');
@@ -144,34 +145,13 @@ async function resolveEndpoint(organizationId: string): Promise<{ baseUrl: strin
 
 // ------------------------------------------------------------------ préparation du document
 
-/** Lignes de facture électroniques : composition facturée réelle (pièces, livraison, kilométrage,
- * main-d'œuvre). La main-d'œuvre est le solde qui garantit Σ lignes = total HT (BR-CO-10),
- * reproduisant exactement ce que la facture PDF présente au client. */
-function buildElectronicLines(row: any): EinvoiceLine[] {
-  const cents = (v: unknown) => Math.max(0, CENT(Number(v ?? 0)));
-  const parts = cents(row.part_cost);
-  const shipping = cents(row.shipping_cost);
-  const mileageMode = String(row.mileage_mode || 'margin');
-  const mileage = mileageMode === 'client_price' ? cents(row.mileage_total) : 0;
-  const total = Math.max(0, CENT(Number(row.total_ht ?? 0)));
-  let labor = total - parts - shipping - mileage;
-  if (labor < 0) {
-    throw new ElectronicOutgoingError(
-      'EINVOICE_TOTALS_INCONSISTENT',
-      'Composition de la facture incohérente : pièces + livraison + kilométrage facturé dépassent le total HT. Corrigez la facture avant l’émission électronique.',
-      422,
-      { parts: euros(parts), shipping: euros(shipping), mileage: euros(mileage), totalHt: euros(total) },
-    );
+/** Lignes de VENTE (electronic-lines.ts) : jamais part_cost/shipping_cost (prix d'achat). */
+function buildElectronicLines(row: any, items: any[] = []) {
+  try {
+    return buildElectronicSaleLines(row, items);
+  } catch (error: any) {
+    throw new ElectronicOutgoingError(error?.code || 'EINVOICE_EMPTY_TOTALS', String(error?.message || error), 422);
   }
-  const lines: EinvoiceLine[] = [];
-  if (parts > 0) lines.push({ label: 'Pièces et fournitures', quantity: 1, unitPrice: euros(parts), net: euros(parts) });
-  if (shipping > 0) lines.push({ label: 'Frais de livraison', quantity: 1, unitPrice: euros(shipping), net: euros(shipping) });
-  if (mileage > 0) lines.push({ label: 'Frais kilométriques', quantity: 1, unitPrice: euros(mileage), net: euros(mileage) });
-  if (labor > 0) lines.push({ label: 'Main-d’œuvre', quantity: 1, unitPrice: euros(labor), net: euros(labor) });
-  if (!lines.length) {
-    throw new ElectronicOutgoingError('EINVOICE_EMPTY_TOTALS', 'La facture est vide (total HT nul) : émission électronique refusée.', 422);
-  }
-  return lines;
 }
 
 function formatExtension(format: ElectronicFormat): string {
@@ -205,18 +185,31 @@ export async function prepareElectronicInvoice(
 
   const row = (await query(
     `select q.*,c.name client_name,c.email client_email,c.address client_address,o.name company_name,
-            o.siren,o.siret,o.address,o.postal_code,o.city
+            o.siren,o.siret,o.address,o.postal_code,o.city,a.vat_rate activity_vat_rate
        from quotes q
        left join clients c on c.id=q.client_id
        join organizations o on o.id=q.organization_id
+       left join activities a on a.id=q.activity_id
       where q.id=$1 and q.organization_id=$2 and q.document_type='invoice'`,
     [invoiceId, organizationId],
   )).rows[0];
   if (!row) throw new ElectronicOutgoingError('NOT_FOUND', 'Facture introuvable.', 404);
-  if (row.status !== 'issued') throw new ElectronicOutgoingError('EINVOICE_NOT_ISSUED', 'Seule une facture émise peut être préparée pour l’émission électronique.', 409);
+  if (!['issued', 'paid'].includes(String(row.status))) throw new ElectronicOutgoingError('EINVOICE_NOT_ISSUED', 'Seule une facture émise (payée ou non) peut être préparée pour l’émission électronique.', 409);
 
-  const lines = buildElectronicLines(row);
+  const saleItems = (await query(
+    'select label,quantity,unit_price,kind from quote_items where quote_id=$1 order by position',
+    [invoiceId],
+  )).rows;
+  const { lines, allowanceAmount } = buildElectronicLines(row, saleItems);
   const issueDate = row.created_at;
+  // Régime TVA explicite : taux du document, sinon taux d'activité ; jamais un 0
+  // silencieux quand une TVA est facturée (franchise 293 B ≠ taux inconnu).
+  const vatRateRaw = row.vat_rate ?? row.activity_vat_rate;
+  if (vatRateRaw == null && Number(row.total_tva || 0) !== 0) {
+    throw new ElectronicOutgoingError('EINVOICE_VAT_RATE_MISSING', 'Taux de TVA absent alors qu’une TVA est facturée : confirmez le régime TVA avant l’émission électronique.', 422);
+  }
+  const vatRate = Number(vatRateRaw ?? 0);
+  const prepaidAmount = Math.min(Math.max(0, Number(row.amount_paid || 0)), Math.max(0, Number(row.total_ttc || 0)));
   const doc: EinvoiceDocument = {
     number: String(row.number),
     issueDate,
@@ -229,7 +222,9 @@ export async function prepareElectronicInvoice(
       name: String(row.company_name || ''),
       siren: row.siren ? String(row.siren) : null,
       siret: row.siret ? String(row.siret) : null,
-      address: [row.address, row.postal_code, row.city].filter(Boolean).map(v => String(v)).join('\n') || null,
+      address: row.address ? String(row.address) : null,
+      postalCode: row.postal_code ? String(row.postal_code) : null,
+      city: row.city ? String(row.city) : null,
       email: null,
     },
     buyer: {
@@ -239,7 +234,9 @@ export async function prepareElectronicInvoice(
       email: row.client_email ? String(row.client_email) : null,
     },
     lines,
-    vatRate: Number(row.vat_rate || 0),
+    vatRate,
+    allowanceAmount,
+    prepaidAmount,
     vatAmount: Number(row.total_tva || 0),
     netTotal: Number(row.total_ht || 0),
     grossTotal: Number(row.total_ttc || 0),
@@ -254,6 +251,7 @@ export async function prepareElectronicInvoice(
     vatOnPayment: doc.vatOnPayment, deliveryAddress: doc.deliveryAddress,
     netTotal: doc.netTotal, vatAmount: doc.vatAmount, grossTotal: doc.grossTotal,
     vatRate: doc.vatRate, lineCount: lines.length,
+    prepaidAmount: doc.prepaidAmount, allowanceAmount: doc.allowanceAmount, currency: doc.currency,
   };
   const validation = format === 'ubl' ? validateUbl(xml, expected) : validateCii(xml, expected);
   if (!validation.ok) {

@@ -10,6 +10,7 @@
 // chaque règlement produit deux lignes équilibrées (banque débitée / recettes créditées).
 import { query } from '../db.js';
 import { categoryAccounting } from './micro-referential.js';
+import { collectedPaymentsCte } from './collected-revenue.js';
 
 const fecDate = (d: unknown) => { const s = String(d || '').slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s.replace(/-/g, '') : ''; };
 const money = (v: unknown) => Number(v ?? 0).toFixed(2);
@@ -17,15 +18,20 @@ const esc = (v: unknown) => String(v ?? '').replace(/[\r\n\t]/g, ' ').slice(0, 2
 
 export interface FecOptions { orgId: string; activityId: string | null; year: number; siren: string }
 
-/** Journal des recettes (encaissements réels — comptabilité de trésorerie micro). */
+/** Journal des recettes (encaissements réels — comptabilité de trésorerie micro).
+ * Source unique collectedPaymentsCte : paiements détaillés ∪ factures payées sans ligne,
+ * factures uniquement, annulées exclues (avant : paiements seuls, devis/annulées inclus). */
 export async function revenueJournal(orgId: string, activityId: string | null, year: number) {
   const rows = (await query(
-    `with cash_rows as (
-       select p.paid_at,p.amount,q.number invoice_number,q.total_ttc,q.total_ht,c.name client_name,c.siret client_siret,p.payment_method,p.id sort_id
-       from invoice_payments p join quotes q on q.id=p.quote_id
-       left join clients c on c.id=q.client_id
-       where p.organization_id=$1 and ($2::uuid is null or q.activity_id=$2::uuid)
-         and q.document_type='invoice' and date_trunc('year',p.paid_at)=make_date($3,1,1)
+    // Encaissements = source unique lot 2 (paiements détaillés ∪ factures payées sans
+    // ligne, factures uniquement, annulées exclues) ; remboursements d'avoirs de main
+    // conservés en lignes négatives datées au remboursement.
+    `with ${collectedPaymentsCte({ org: '$1', activity: '$2', activityNullable: true })},
+     cash_rows as (
+       select cp.paid_at,cp.amount,cp.invoice_number,cp.total_ttc,cp.total_ht,c.name client_name,c.siret client_siret,cp.payment_method,coalesce(cp.payment_id,cp.quote_id) sort_id
+       from collected_payments cp
+       left join clients c on c.id=cp.client_id
+       where date_trunc('year',cp.paid_at)=make_date($3,1,1)
        union all
        select r.paid_at,-r.amount,cn.number,cn.total_ttc,cn.total_ht,c.name,c.siret,r.payment_method,r.id
        from invoice_refunds r join quotes q on q.id=r.invoice_id and q.organization_id=r.organization_id
@@ -42,7 +48,8 @@ export async function revenueJournal(orgId: string, activityId: string | null, y
     client: String(r.client_name || ''),
     clientSiret: String(r.client_siret || ''),
     method: String(r.payment_method || ''),
-    // HT/TVA reconstitués au prorata du règlement (comme monthlyAccounting).
+    // HT/TVA au prorata HT/TTC du document (main) : vaut aussi pour les remboursements
+    // négatifs et en franchise (total_ht = total_ttc, TVA 0).
     ht: Number(r.total_ttc || 0) > 0 ? Number(r.amount) * Number(r.total_ht || 0) / Number(r.total_ttc) : Number(r.amount),
     vat: Number(r.amount) - (Number(r.total_ttc || 0) > 0 ? Number(r.amount) * Number(r.total_ht || 0) / Number(r.total_ttc) : Number(r.amount)),
     amount: Number(r.amount),
@@ -53,7 +60,7 @@ export async function revenueJournal(orgId: string, activityId: string | null, y
 export async function purchasesJournal(orgId: string, activityId: string | null, year: number) {
   const rows = (await query(
     `select entry_date,entry_type,amount,label from accounting_entries
-     where organization_id=$1 and activity_id=$2 and entry_type in ('purchase','sav')
+     where organization_id=$1 and ($2::uuid is null or activity_id=$2::uuid) and entry_type='purchase'
        and voided_at is null
        and date_trunc('year',entry_date)=make_date($3,1,1)
      order by entry_date,id`,
@@ -62,7 +69,7 @@ export async function purchasesJournal(orgId: string, activityId: string | null,
   const expenses = (await query(
     // Journal des achats : montant HT (la TVA déductible n'est pas une charge).
     `select spent_on entry_date,'expense' entry_type,amount_ttc-vat_amount amount,label from expense_reports
-     where organization_id=$1 and activity_id=$2 and date_trunc('year',spent_on)=make_date($3,1,1) order by spent_on,id`,
+     where organization_id=$1 and ($2::uuid is null or activity_id=$2::uuid) and date_trunc('year',spent_on)=make_date($3,1,1) order by spent_on,id`,
     [orgId, activityId, year],
   )).rows;
   return [...rows, ...expenses].map(r => ({ date: String(r.entry_date).slice(0, 10), type: String(r.entry_type), amount: Number(r.amount || r.amount_ttc), label: String(r.label || '') }));

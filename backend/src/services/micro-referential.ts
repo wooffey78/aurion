@@ -15,6 +15,7 @@
 // reproduire les calculs historiques ; les cotisations (micro-social + CFP) restent
 // distinctes de l'impôt (versement libératoire) — jamais confondus, jamais doublés.
 import { query } from '../db.js';
+import { collectedPaymentsCte } from './collected-revenue.js';
 
 export type MicroCategoryCode = 'vente_bic' | 'services_bic' | 'services_bnc' | 'services_bnc_cipav' | 'specific';
 type SplitCategory = MicroCategoryCode | 'unassigned';
@@ -165,6 +166,7 @@ export interface CategorySplitResult {
   contributionsTotal: number;
   taxTotal: number;
   unassignedHt: number;
+  warnings: string[];
 }
 
 /**
@@ -183,8 +185,8 @@ export function splitByCategory(lines: SplitLine[], docCategory: string | null |
   });
   let caHt = 0, unassignedHt = 0;
   for (const line of Array.isArray(lines) ? lines : []) {
-    // Les avoirs et remboursements sont des lignes signées : ils diminuent le CA encaissé
-    // de la période au lieu d'être ignorés comme des montants négatifs.
+    // Lignes signées : remises, avoirs et remboursements diminuent le CA de la période
+    // au lieu d'être clampés à 0 ; une valeur non finie ne pollue pas les totaux.
     const rawAmount = num(line.amountHt);
     const amount = Number.isFinite(rawAmount) ? rawAmount : 0;
     const cat = CATEGORY_OF(String(line.category || docCategory || 'unassigned'));
@@ -217,92 +219,73 @@ export function splitByCategory(lines: SplitLine[], docCategory: string | null |
     contributionsTotal: Math.round((socialTotal + cfpTotal) * 100) / 100,
     taxTotal: Math.round(taxTotal * 100) / 100,
     unassignedHt: Math.round(unassignedHt * 100) / 100,
+    warnings: [
+      ...(unassignedHt !== 0 ? [`CA encaissé non affecté à une catégorie (${Math.round(unassignedHt * 100) / 100} € HT) : cotisations non estimées sur cette part, mais elle compte dans les seuils. Affectez une catégorie.`] : []),
+      ...(!version && caHt !== 0 ? ['Aucune version du référentiel micro en vigueur à la date d’encaissement : cotisations non estimées (0 € non silencieux).'] : []),
+    ],
   };
 }
 
 /**
- * Comptabilité par catégorie sur une année (factures émises de l'organisation/activité) :
- * CA HT par catégorie (ligne, sinon document), cotisations et versement libératoire
- * estimés avec la version du référentiel en vigueur À LA DATE de chaque facture.
- * Utilisé par /accounting/summary (tableaux de bord) — sans double comptage : une ligne
- * avec catégorie ne remonte jamais aussi dans la catégorie du document.
+ * Comptabilité par catégorie sur une année.
+ *
+ * Base de CA (nouveauté main) : `revenue_basis` EXPLICITEMENT « billed » = facturé émis
+ * (organisations non basculées) ; sinon (« collected », cas de Damien, ou valeur absente)
+ * = ENCAISSÉ daté, source unique collectedPaymentsCte (paiements détaillés ∪ factures
+ * payées sans ligne, annulées exclues) PLUS les remboursements d'avoirs datés en négatif
+ * (nouveauté main) : une facture impayée/annulée/brouillon ne crée alors ni cotisations
+ * ni CA de seuils.
+ *
+ * Chaque mouvement est proratisé sur le HT total du document (total_ht) et ventilé par
+ * lignes catégorisées + RÉSIDU hors lignes (prestation, main-d'œuvre, km facturé,
+ * livraison, remise globale) affecté à la catégorie du document ou « unassigned »
+ * signalé par warnings (lot 2). Facture sans lignes : tout le HT est compté. Taux du
+ * référentiel daté en vigueur à la date du mouvement — aucun taux d'activité codé en
+ * dur ici : un taux configuré propre à l'activité est porté par la configuration d'activité
+ * (activities.urssaf_rate / contributions) puis par le snapshot du document, qui
+ * alimente la comptabilité mensuelle ; la ventilation par catégorie reste au
+ * référentiel par catégorie (vente ≠ services en activité mixte).
  */
 export async function categoryAccounting(orgId: string, activityId: string | null, year: number, client?: { query: (sql: string, params?: unknown[]) => Promise<any> }) {
   const ex = client ?? { query };
   const versions = await loadReferentialVersions(ex);
   const orgRow = (await ex.query('select revenue_basis,vl_option,vl_effective_from::text as vl_effective_from from organizations where id=$1', [orgId])).rows[0] || {};
-  // Base « encaissé » (Damien) : le CA, les cotisations et les seuils portent sur les
-  // règlements datés, jamais sur la seule émission de la facture.
-  if (String(orgRow.revenue_basis || 'billed') === 'collected') {
+  if (String(orgRow.revenue_basis || 'collected') !== 'billed') {
     const collected = await collectedCategoryAccounting(ex, versions, orgId, activityId, year);
     return applyVlOption(collected, orgRow);
   }
+  // Base « facturé » explicite : factures émises de l'année, lignes signées + résidu
+  // hors lignes jusqu'au total_ht, fallback catégorie document par facture.
   const rows = (await ex.query(
-    `select q.id invoice_id,q.created_at::date invoice_date,q.activity_category doc_category,
+    `select q.id invoice_id,to_char(q.created_at,'YYYY-MM-DD') invoice_date,q.total_ht,
+            q.activity_category doc_category,
             coalesce((select json_agg(json_build_object('amountHt',i.quantity*i.unit_price,'category',i.activity_category) order by i.position) from quote_items i where i.quote_id=q.id),'[]'::json) items
      from quotes q
      where q.organization_id=$1 and q.document_type='invoice'
        and ($2::uuid is null or q.activity_id=$2::uuid)
-       and date_trunc('year',q.created_at)=make_date($3,1,1)`,
+       and date_trunc('year',q.created_at)=make_date($3,1,1)
+     order by q.created_at,q.id`,
     [orgId, activityId, year],
   )).rows;
-  const merges = new Map<string, SplitLine[]>();
-  const dates: string[] = [];
+  const perDate = new Map<string, SplitLine[]>();
   for (const r of rows) {
     const date = String(r.invoice_date || '').slice(0, 10);
-    const lines: SplitLine[] = Array.isArray(r.items) && r.items.length
-      ? r.items.map((i: any) => ({ amountHt: Math.max(0, num(i.amountHt)), category: i.category ?? null }))
+    const items: SplitLine[] = Array.isArray(r.items)
+      ? r.items.map((i: any) => ({ amountHt: Number.isFinite(num(i.amountHt)) ? num(i.amountHt) : 0, category: i.category ?? r.doc_category ?? null }))
       : [];
-    if (!lines.length) lines.push({ amountHt: 0, category: r.doc_category || null });
-    // Fallback document appliqué PAR FACTURE (bloc 8) : une ligne sans catégorie hérite de la
-    // catégorie du document — jamais d'une affectation silencieuse vers une autre catégorie.
-    for (const l of lines) if (!l.category && r.doc_category) l.category = String(r.doc_category);
-    const key = r.invoice_id;
-    merges.set(key, lines);
-    dates.push(date);
-  }
-  // Une ventilation par version de référentiel (par date de facture) : les factures antérieures
-  // à la première version gardent le CA par catégorie sans estimation de cotisations datée.
-  const perDate = new Map<string, SplitLine[]>();
-  for (const [id, lines] of merges) {
-    const idx = [...merges.keys()].indexOf(id);
-    const date = dates[idx];
+    const lines = [...items];
+    const totalHt = num(r.total_ht);
+    if (Number.isFinite(totalHt) && totalHt !== 0) {
+      const residual = Math.round((totalHt - items.reduce((t, l) => t + l.amountHt, 0)) * 100) / 100;
+      if (residual !== 0 || !lines.length) lines.push({ amountHt: residual, category: r.doc_category || null });
+    } else if (!lines.length) {
+      lines.push({ amountHt: 0, category: r.doc_category || null });
+    }
     if (!perDate.has(date)) perDate.set(date, []);
     perDate.get(date)!.push(...lines);
   }
-  const parts: CategorySplitResult[] = [];
-  for (const [date, lines] of perDate) {
-    parts.push(splitByCategory(lines, null, versions, date));
-  }
-  const total: CategorySplitResult = {
-    version: parts[0]?.version || null,
-    effectiveFrom: parts[0]?.effectiveFrom || null,
-    source: parts[0]?.source || null,
-    rows: [],
-    caHt: 0, socialTotal: 0, cfpTotal: 0, contributionsTotal: 0, taxTotal: 0, unassignedHt: 0,
-  };
-  const byCat = new Map<string, CategorySplitRow>();
-  for (const p of parts) {
-    total.caHt = Math.round((total.caHt + p.caHt) * 100) / 100;
-    total.socialTotal = Math.round((total.socialTotal + p.socialTotal) * 100) / 100;
-    total.cfpTotal = Math.round((total.cfpTotal + p.cfpTotal) * 100) / 100;
-    total.contributionsTotal = Math.round((total.contributionsTotal + p.contributionsTotal) * 100) / 100;
-    total.taxTotal = Math.round((total.taxTotal + p.taxTotal) * 100) / 100;
-    total.unassignedHt = Math.round((total.unassignedHt + p.unassignedHt) * 100) / 100;
-    for (const r of p.rows) {
-      // Initialisation à ZÉRO puis addition : sinon la première ligne est comptée deux fois.
-      if (!byCat.has(r.category)) byCat.set(r.category, { ...r, caHt: 0, socialAmount: 0, cfpAmount: 0, contributionsTotal: 0, taxAmount: 0 });
-      const cur = byCat.get(r.category)!;
-      cur.caHt = Math.round((cur.caHt + r.caHt) * 100) / 100;
-      cur.socialAmount = Math.round((cur.socialAmount + r.socialAmount) * 100) / 100;
-      cur.cfpAmount = Math.round((cur.cfpAmount + r.cfpAmount) * 100) / 100;
-      cur.contributionsTotal = Math.round((cur.contributionsTotal + r.contributionsTotal) * 100) / 100;
-      cur.taxAmount = Math.round((cur.taxAmount + r.taxAmount) * 100) / 100;
-    }
-  }
-  total.rows = [...byCat.values()];
-  total.version = total.unassignedHt >= 0 && parts.length ? parts[parts.length - 1].version : total.version;
-  return applyVlOption(total, orgRow);
+  const parts = [...perDate.entries()].map(([date, lines]) => splitByCategory(lines, null, versions, date));
+  return applyVlOption(mergeParts(parts), orgRow);
 }
 
 /**
@@ -322,61 +305,52 @@ function applyVlOption(result: CategorySplitResult, org: any): CategorySplitResu
   };
 }
 
-/** Ventilation par catégorie sur les ENCAISSEMENTS datés (mode « collected »). */
+/** Ventilation par catégorie sur les ENCAISSEMENTS datés (source unique) et remboursements d'avoirs. */
 async function collectedCategoryAccounting(
   ex: { query: (sql: string, params?: unknown[]) => Promise<any> },
   versions: MicroReferentialVersion[],
   orgId: string, activityId: string | null, year: number,
 ): Promise<CategorySplitResult> {
   const rows = (await ex.query(
-    `with paid as (
-       select p.id payment_id,to_char(p.paid_at,'YYYY-MM-DD') paid_date,p.amount::numeric amount,
-              q.id quote_id,q.total_ttc,q.vat_rate,q.activity_category doc_category
-       from invoice_payments p join quotes q on q.id=p.quote_id
-       where q.organization_id=$1 and ($2::uuid is null or q.activity_id=$2::uuid)
-         and p.paid_at >= make_date($3,1,1) and p.paid_at < make_date($3+1,1,1)
-         and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')
+    `with ${collectedPaymentsCte({ org: '$1', activity: '$2', activityNullable: true })},
+     movements as (
+       select cp.quote_id,to_char(cp.paid_at,'YYYY-MM-DD') paid_date,cp.amount::numeric amount,
+              cp.total_ttc,cp.total_ht,cp.vat_rate,cp.activity_category doc_category
+       from collected_payments cp
+       where cp.paid_at >= make_date($3,1,1) and cp.paid_at < make_date($3+1,1,1)
        union all
-       select null::uuid,to_char(coalesce(q.paid_at,q.updated_at,q.created_at),'YYYY-MM-DD'),q.amount_paid::numeric,
-              q.id,q.total_ttc,q.vat_rate,q.activity_category
-       from quotes q
-       where q.organization_id=$1 and ($2::uuid is null or q.activity_id=$2::uuid)
-         and q.document_type='invoice' and q.payment_status in ('paid','partially_paid')
-         and coalesce(q.amount_paid,0)>0 and not exists(select 1 from invoice_payments p2 where p2.quote_id=q.id)
-         and coalesce(q.paid_at,q.updated_at,q.created_at) >= make_date($3,1,1)
-         and coalesce(q.paid_at,q.updated_at,q.created_at) < make_date($3+1,1,1)
-         and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')
-       union all
-       select r.id,to_char(r.paid_at,'YYYY-MM-DD'),-r.amount::numeric,
-              cn.id,cn.total_ttc,cn.vat_rate,cn.activity_category
+       select cn.id,to_char(r.paid_at,'YYYY-MM-DD'),-r.amount::numeric,
+              cn.total_ttc,cn.total_ht,cn.vat_rate,cn.activity_category
        from invoice_refunds r join quotes invoice on invoice.id=r.invoice_id and invoice.organization_id=r.organization_id
        join quotes cn on cn.id=r.credit_note_id and cn.organization_id=r.organization_id
-       where r.organization_id=$1 and ($2::uuid is null or r.activity_id=$2::uuid)
+       where r.organization_id=$1 and ($2::uuid is null or coalesce(r.activity_id,invoice.activity_id)=$2::uuid)
          and r.paid_at >= make_date($3,1,1) and r.paid_at < make_date($3+1,1,1)
          and invoice.document_type='invoice' and cn.document_type='credit_note'
          and lower(coalesce(invoice.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')
+         and lower(coalesce(cn.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')
      )
-     select paid.*,coalesce((select json_agg(json_build_object('amountHt',i.quantity*i.unit_price,'category',i.activity_category) order by i.position)
-              from quote_items i where i.quote_id=paid.quote_id),'[]'::json) items
-     from paid`,
+     select m.*,coalesce((select json_agg(json_build_object('amountHt',i.quantity*i.unit_price,'category',i.activity_category) order by i.position)
+              from quote_items i where i.quote_id=m.quote_id),'[]'::json) items
+     from movements m
+     order by m.paid_date,m.quote_id`,
     [orgId, activityId, year],
   )).rows;
   const perDate = new Map<string, SplitLine[]>();
   for (const r of rows) {
+    const date = String(r.paid_date || (r.collected_date instanceof Date ? r.collected_date.toISOString() : r.collected_date) || '').slice(0, 10);
     const total = Math.max(0, num(r.total_ttc));
     const amount = num(r.amount);
-    // Quote-part encaissée/remboursée : l'acompte ou le remboursement suit les lignes réelles.
+    // Quote-part encaissée/remboursée : l'acompte ou le remboursement suit les lignes
+    // réelles et le HT total du document (franchise : HT = TTC), jamais compté en entier.
     const ratio = total > 0 ? Math.min(1, Math.abs(amount) / total) : 0;
     const sign = amount < 0 ? -1 : 1;
-    let lines: SplitLine[] = Array.isArray(r.items) && r.items.length
-      ? r.items.map((i: any) => ({ amountHt: Math.max(0, num(i.amountHt)) * ratio * sign, category: i.category ?? null }))
+    const collectedHt = total > 0 ? num(r.total_ht) * ratio * sign : amount;
+    const items: SplitLine[] = Array.isArray(r.items)
+      ? r.items.map((i: any) => ({ amountHt: (Number.isFinite(num(i.amountHt)) ? num(i.amountHt) : 0) * ratio * sign, category: i.category ?? r.doc_category ?? null }))
       : [];
-    if (!lines.length) {
-      const ht = (total > 0 ? Math.abs(amount) / (1 + num(r.vat_rate) / 100) : Math.abs(amount)) * sign;
-      lines = [{ amountHt: ht, category: r.doc_category || null }];
-    }
-    for (const line of lines) if (!line.category && r.doc_category) line.category = String(r.doc_category);
-    const date = String(r.paid_date || '').slice(0, 10);
+    const residual = Math.round((collectedHt - items.reduce((t, l) => t + l.amountHt, 0)) * 100) / 100;
+    const lines = [...items];
+    if (residual !== 0 || !lines.length) lines.push({ amountHt: residual, category: r.doc_category || null });
     if (!perDate.has(date)) perDate.set(date, []);
     perDate.get(date)!.push(...lines);
   }
@@ -384,11 +358,12 @@ async function collectedCategoryAccounting(
   return mergeParts(parts);
 }
 
-/** Fusionne des ventilations datées sans compter deux fois la première ligne. */
+/** Fusionne des ventilations datées sans compter deux fois la première ligne ; alertes dédupliquées. */
 function mergeParts(parts: CategorySplitResult[]): CategorySplitResult {
   const total: CategorySplitResult = {
     version: parts[0]?.version || null, effectiveFrom: parts[0]?.effectiveFrom || null, source: parts[0]?.source || null,
     rows: [], caHt: 0, socialTotal: 0, cfpTotal: 0, contributionsTotal: 0, taxTotal: 0, unassignedHt: 0,
+    warnings: [...new Set(parts.flatMap(x => x.warnings))],
   };
   const byCat = new Map<string, CategorySplitRow>();
   const round = (value: number) => Math.round(value * 100) / 100;
@@ -410,5 +385,6 @@ function mergeParts(parts: CategorySplitResult[]): CategorySplitResult {
     }
   }
   total.rows = [...byCat.values()];
+  if (parts.length) { const last = parts[parts.length - 1]!; total.version = last.version; total.effectiveFrom = last.effectiveFrom; total.source = last.source; }
   return total;
 }

@@ -146,7 +146,7 @@ test('requirements 8/9 keep editable per-quote coefficients and catalog prices',
   assert.match(quote,/default_price/);assert.match(quote,/default_price/);
   assert.match(business,/part_coefficient_percent/);assert.match(business,/labor_coefficient_percent/);
   assert.match(business,/selling_price/);
-  assert.match(business,/item\.unitPrice!==null&&item\.unitPrice!==undefined\?Math\.max\(0,Number\(item\.unitPrice\)\):Math\.max\(0,Number\(item\.unitCost\|\|0\)\*\(1\+coefficient\/100\)\+euroCoefficient/);
+  assert.match(business,/item\.unitPrice!==null&&item\.unitPrice!==undefined\?Math\.max\(0,Number\(item\.unitPrice\)\):centsToEuros\(\(toCents\(item\.unitCost\|\|0\)\*\(10000n\+toCents\(coefficient\)\)\+5000n\)\/10000n\+toCents\(euroCoefficient\)\)/);
   // 15.4.67 — cumul temps réel : la base catalogue est conservée, le champ affiche le total.
   assert.match(quote,/baseTtcMain=service;/);
 });

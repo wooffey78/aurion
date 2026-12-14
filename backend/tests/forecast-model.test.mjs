@@ -31,7 +31,7 @@ test('le prévisionnel dérive ses valeurs des factures récentes et des taux co
   const actual = deriveAutomaticForecastAssumptions(documents, {urssaf_rate:22,vat_rate:20}, now);
   assert.equal(actual.potentialClientsPerMonth, 0.3);
   assert.equal(actual.averageTicketTtc, 150);
-  assert.equal(actual.averageTicketHt, 115);
+  assert.equal(actual.averageTicketHt, 125); // lot2: km facturé inclus à la base cotisations
   assert.equal(actual.variableCostPerRepair, 54);
   assert.equal(actual.fixedMonthlyCosts, 0);
   assert.equal(actual.reservePercent, 22);
@@ -51,14 +51,14 @@ test('seules les charges fixes sont saisissables ; les autres hypothèses resten
 });
 
 
-test('la base HT du prévisionnel exclut le déplacement refacturé et privilégie le snapshot du calcul', () => {
+test('la base HT du prévisionnel inclut le déplacement refacturé (assiette encaissé) et privilégie le snapshot', () => {
   const now = new Date('2026-10-28T12:00:00.000Z');
   const documents = [
     {document_type:'invoice',status:'paid',created_at:'2026-10-01T10:00:00.000Z',total_ttc:144,total_ht:120,mileage_mode:'client_price',mileage_total:20,calculation_snapshot:{result:{baseRevenueHt:100}}},
     {document_type:'invoice',status:'paid',created_at:'2026-09-01T10:00:00.000Z',total_ttc:144,total_ht:120,mileage_mode:'client_price',mileage_total:20},
   ];
   const result = deriveAutomaticForecastAssumptions(documents, {}, now);
-  assert.equal(result.averageTicketHt, 100);
+  assert.equal(result.averageTicketHt, 110); // (snapshot 100 + HT total 120)/2, km inclus
   assert.equal(result.averageTicketTtc, 144);
 });
 

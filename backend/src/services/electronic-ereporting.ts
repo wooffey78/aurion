@@ -151,7 +151,7 @@ async function collectPeriod(
        left join clients c on c.id = q.client_id
       where q.organization_id = $1
         and q.document_type = 'invoice'
-        and q.status = 'issued'`,
+        and q.status in ('issued', 'paid')`,
     [organizationId],
   )).rows.map(toMatrixInvoice);
 

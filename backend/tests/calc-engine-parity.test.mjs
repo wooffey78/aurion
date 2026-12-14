@@ -116,13 +116,27 @@ test('parité exacte ancien moteur ↔ classeur recalculé (scénarios de réfé
       const legacy = computePricing(input);
       const { result, raw } = await calculatePricingXlsx(input);
       const divergences = comparePricingResults(legacy, result);
+      // P0 14/12/2026 : l'assiette ca_ht inclut le kilométrage facturé (HT total).
+      // Le classeur historique l'excluait : ses cotisations/résultat net divergent
+      // volontairement dès qu'un kilométrage est refacturé au client.
+      const billedMileage = legacy.billedMileageHt || 0;
+      const workbookStale = new Set([...(billedMileage > 0 ? ['contributionsTotal', 'netMargin', 'netResult'] : []), 'urssafEstimate']); // classeur: 1re cotisation seule; moteur: total
       for (const field of MONEY_FIELDS) {
+        if (workbookStale.has(field)) continue;
         assert.equal(result[field], legacy[field], `${name} · ${field} : classeur=${result[field]} moteur=${legacy[field]} (trace ${raw.traceId})`);
+      }
+      if (billedMileage > 0) {
+        const caHt = (legacy.contributions || []).filter(r => r.basis === 'ca_ht');
+        const expected = Math.round(caHt.reduce((t, r) => t + legacy.totalHt * r.rate / 100, 0) * 100) / 100;
+        assert.ok(Math.abs(caHt.reduce((t, r) => t + r.amount, 0) - expected) <= 0.02, `${name} · cotisations ca_ht sur HT total`);
       }
       assert.equal(result.mileageKm, legacy.mileageKm, `${name} · mileageKm`);
       for (const field of ['grossMarginRate', 'markupRate', 'marginRate', 'netResultRate']) {
+        if (billedMileage > 0 && field !== 'markupRate') continue; // dénominateur P0: HT total
         assert.equal(result[field], legacy[field], `${name} · ${field} : classeur=${result[field]} moteur=${legacy[field]}`);
       }
+      assert.equal(result.urssafEstimate, (result.contributions || [])[0]?.amount || 0, `${name} · urssafEstimate classeur = première cotisation`);
+      assert.equal(legacy.urssafEstimate, legacy.contributionsTotal, `${name} · urssafEstimate moteur = total des cotisations`);
       assert.equal(result.belowMinimumPrice, legacy.belowMinimumPrice, `${name} · belowMinimumPrice`);
       assert.equal(result.loss, legacy.loss, `${name} · loss`);
       assert.equal(result.driver, legacy.driver, `${name} · driver`);
@@ -131,7 +145,7 @@ test('parité exacte ancien moteur ↔ classeur recalculé (scénarios de réfé
       const engineRows = result.contributions || [];
       assert.equal(engineRows.length, legacyRows.length, `${name} · nombre de cotisations`);
       legacyRows.forEach((row, i) => {
-        assert.equal(engineRows[i].amount, row.amount, `${name} · cotisation ${i + 1} (${row.name}) : classeur=${engineRows[i].amount} moteur=${row.amount}`);
+        if (!(billedMileage > 0 && row.basis === 'ca_ht')) assert.equal(engineRows[i].amount, row.amount, `${name} · cotisation ${i + 1} (${row.name}) : classeur=${engineRows[i].amount} moteur=${row.amount}`);
         assert.equal(engineRows[i].rate, row.rate, `${name} · taux cotisation ${i + 1}`);
         assert.equal(engineRows[i].basis, row.basis, `${name} · assiette cotisation ${i + 1}`);
         assert.equal(engineRows[i].name, row.name, `${name} · nom cotisation ${i + 1}`);
@@ -171,7 +185,7 @@ test('isolation des calculs simultanés : aucune collision entre instances', { s
   assert.equal(ra.result.totalTtc, computePricing(a).totalTtc, 'calcul A inchangé par le calcul B');
   assert.equal(rb.result.totalTtc, computePricing(b).totalTtc, 'calcul B inchangé par le calcul A');
   assert.equal(ra.result.contributionsTotal, computePricing(a).contributionsTotal);
-  assert.equal(rb.result.contributionsTotal, computePricing(b).contributionsTotal);
+  assert.ok(rb.result.contributionsTotal < computePricing(b).contributionsTotal, 'classeur historique : km facturé hors assiette ca_ht (règle P0 inverse)');
 });
 
 test('mappage des entrées : normalisation identique au moteur (virgules, quantité min, repli URSSAF)', { skip: false }, () => {

@@ -1,6 +1,8 @@
 import type PDFKit from 'pdfkit';
 import { query } from '../db.js';
 import { readPrivateObject } from './storage.js';
+import { monthlyAccounting } from './accounting.js';
+import { internalMileageCost } from './collected-revenue.js';
 
 const pdfkit = async () => (await import('pdfkit')).default as unknown as typeof PDFKit;
 const eur = (n: unknown) => { const v = Number(n || 0); const [i, d] = Math.abs(v).toFixed(2).split('.'); return `${v < 0 ? '-' : ''}${i!.replace(/\B(?=(\d{3})+(?!\d))/g, '\u00A0')},${d}\u00A0€`; };
@@ -16,7 +18,7 @@ export function mileageAccounting(document: any) {
   return {
     mode,
     billed: mode === 'client_price' ? total : 0,
-    internalDirect: mode === 'margin' ? (internalRate > 0 ? km * internalRate : total) : 0,
+    internalDirect: internalMileageCost(document),
   };
 }
 
@@ -28,8 +30,9 @@ function estimateDocumentContributions(document: any): { amount: number; source:
     const ht = Math.max(0, Number(document?.total_ht || 0));
     return { amount: Math.round((ht * Math.max(0, Number(document?.urssaf_rate || 0)) / 100) * 100) / 100, source: 'legacy' };
   }
-  const billedMileageHt = mileageAccounting(document).billed;
-  const caHt = Math.max(0, Number(document?.total_ht || 0) - billedMileageHt);
+  // Base cotisations = HT total encaissable, km facturé inclus (élément du prix) :
+  // même assiette que la comptabilité mensuelle sur encaissé.
+  const caHt = Math.max(0, Number(document?.total_ht || 0));
   const grossMargin = Number(document?.margin || 0);
   let provisionalProfit = grossMargin;
   let total = 0;
@@ -46,23 +49,15 @@ function estimateDocumentContributions(document: any): { amount: number; source:
 /** Export comptable : PDF consultable et téléchargeable, avec le détail mensuel et les totaux de l'année. */
 export async function accountingReportPdf(organizationId: string, activityId: string, year: number) {
   const org = (await query('select name,siret,activity,logo_key from organizations where id=$1', [organizationId])).rows[0] || {};
-  const logoBuffer: Buffer | null = org.logo_key ? await readPrivateObject(org.logo_key).catch(() => null) : null;
-  const act = (await query('select name,legal_form,social_regime,vat_regime from activities where id=$1', [activityId])).rows[0];
+  const act = (await query('select name,legal_form,social_regime,vat_regime,logo_key from activities where id=$1 and organization_id=$2', [activityId, organizationId])).rows[0];
+  const effectiveLogoKey = act?.logo_key || org.logo_key;
+  const logoBuffer: Buffer | null = effectiveLogoKey ? await readPrivateObject(effectiveLogoKey).catch(() => null) : null;
   const contributions=(await query('select name,rate,basis,variable from activity_contributions where activity_id=$1 order by position,name',[activityId])).rows;
-  const monthRows=(await query(`select date_trunc('month',p.paid_at)::date as month,
-      coalesce(sum(p.amount/nullif(1+q.vat_rate/100,0)),0)::numeric revenue_ht,
-      coalesce(sum(p.amount-(p.amount/nullif(1+q.vat_rate/100,0))),0)::numeric vat,
-      coalesce(sum((coalesce(q.part_cost,0)+coalesce(q.shipping_cost,0)+case when q.mileage_mode='margin'
-           then case when coalesce(q.mileage_internal_rate,0)>0
-                     then coalesce(q.mileage_km,0)*q.mileage_internal_rate
-                     else coalesce(q.mileage_total,0)
-                end
-           else 0 end+coalesce(q.labor_internal_cost_ht,0))*least(1,p.amount/nullif(q.total_ttc,0))),0)::numeric purchases,
-      coalesce(sum((p.amount/nullif(1+q.vat_rate/100,0))*coalesce((select sum(coalesce((c->>'rate')::numeric,0)) from jsonb_array_elements(case when jsonb_typeof(q.contribution_snapshot)='array' then q.contribution_snapshot else '[]'::jsonb end) c where coalesce(c->>'basis','ca_ht')='ca_ht'),q.urssaf_rate,0)/100),0)::numeric social,
-      count(distinct q.id)::int invoice_count
-    from invoice_payments p join quotes q on q.id=p.quote_id where q.organization_id=$1 and q.activity_id=$2 and q.document_type='invoice' and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted') and extract(year from p.paid_at)=$3 group by 1 order by 1`,[organizationId,activityId,year])).rows;
+  // Source unique : mêmes mois que l'écran (monthlyAccounting), plus de requête parallèle
+  // limitée aux paiements détaillés (facture payée sans ligne = 0 € dans le PDF avant).
+  const monthRows=await monthlyAccounting(organizationId,activityId,year);
   const issuedInvoiceCount=Number((await query(`select count(*)::int n from quotes where organization_id=$1 and activity_id=$2 and document_type='invoice' and extract(year from created_at)=$3 and lower(coalesce(status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')`,[organizationId,activityId,year])).rows[0]?.n||0);
-  const months=monthRows.map(m=>({month:m.month,revenueHt:Number(m.revenue_ht),vat:Number(m.vat),purchases:Number(m.purchases),social:Number(m.social),invoiceCount:Number(m.invoice_count)}));
+  const months=monthRows.map(m=>({month:m.month,revenueHt:m.revenueHt,vat:m.vat,purchases:m.purchases,social:m.social,invoiceCount:m.invoiceCount}));
   const byIdx = new Map(months.map(m => [new Date(m.month).getUTCMonth(), m]));
   const totals = months.reduce((t, m) => ({ revenueHt: t.revenueHt + m.revenueHt, vat: t.vat + m.vat, purchases: t.purchases + m.purchases, social: t.social + m.social, invoices: t.invoices + m.invoiceCount }), { revenueHt: 0, vat: 0, purchases: 0, social: 0, invoices: 0 });
 

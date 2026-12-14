@@ -7,9 +7,9 @@ const quote = fs.readFileSync(new URL('../../assets/js/pages/dash/quote.js', imp
 const catalog = fs.readFileSync(new URL('../../assets/js/pages/dash/catalog.js', import.meta.url), 'utf8');
 
 test('étape 6 : le backend applique le prix catalogue même lorsque le coefficient porte sur la marge', () => {
-  assert.match(business, /const\s+catalogPricing=Boolean\(firstDefined\(body,'catalogPricing','catalog_pricing'\)\?\?false\);/);
-  assert.match(business, /if\(catalogPricing===true\)\{\s*const\s+catalogTarget=await\s+catalogQuoteTarget/);
-  assert.match(business, /catalogPricing:b\.catalogPricing\?\?cur\.catalog_pricing,currentItems/);
+  assert.match(business, /let catalogPricing=resolved\.catalogPricing;/); // lot 1 : TTC manuel prioritaire
+  assert.match(business, /if\(resolved\.targetSource==='catalog'\)\{\s*const\s+catalogTarget=await\s+catalogQuoteTarget/);
+  assert.match(business, /const calculationBody=\{\.\.\.b,/); // lot 1 : absent != stocké
   assert.match(business, /prepareQuoteCalculation\(org,cur\.activity_id,calculationBody,cur\)/);
 });
 

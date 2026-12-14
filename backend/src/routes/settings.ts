@@ -7,7 +7,7 @@ import { companyDisplayName } from '../services/company.js';
 import { computeMentions } from '../services/mentions.js';
 import { profileFor } from '../services/profiles.js';
 
-const short = (n: number) => z.string().trim().max(n).optional().default('');
+const short = (n: number) => z.string().trim().max(n).optional();
 export async function settingsRoutes(app: FastifyInstance) {
   app.addHook('preHandler', app.requireAuth);
   const canEdit = (r: any) => ['owner', 'admin'].includes(r.auth!.role);
@@ -19,9 +19,11 @@ export async function settingsRoutes(app: FastifyInstance) {
   });
   app.put('/settings/email-signature', async (r, reply) => {
     if (!canEdit(r)) return reply.code(403).send({ error: 'FORBIDDEN' });
-    const p = z.object({ enabled: z.boolean().optional().default(true), firstName: short(120), lastName: short(120), jobTitle: short(160), company: short(200), phone: short(60), website: short(240), address: short(300), extra: short(600), includeQuotes: z.boolean().optional().default(true), includeInvoices: z.boolean().optional().default(true), includeProfessional: z.boolean().optional().default(true) }).safeParse(r.body);
+    const p = z.object({ enabled: z.boolean().optional(), firstName: short(120), lastName: short(120), jobTitle: short(160), company: short(200), phone: short(60), website: short(240), address: short(300), extra: short(600), includeQuotes: z.boolean().optional(), includeInvoices: z.boolean().optional(), includeProfessional: z.boolean().optional() }).safeParse(r.body);
     if (!p.success) return reply.code(400).send({ error: 'INVALID_INPUT' });
-    await saveSignature(r.auth!.organizationId, p.data);
+    // Lot 3 — absent = conservé (signature actuelle), vide explicite = effacé.
+    const current = await loadSignature(r.auth!.organizationId);
+    await saveSignature(r.auth!.organizationId, { ...(current || { enabled: true }), ...Object.fromEntries(Object.entries(p.data).filter(([, v]) => v !== undefined)) } as any);
     const org = r.auth!.organizationId;
     const saved = await loadSignature(org);
     return { ok: true, signature: saved, preview: renderSignature(saved, await companyDisplayName(org)).trim() };

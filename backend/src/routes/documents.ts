@@ -210,7 +210,7 @@ export async function documentsRoutes(app:FastifyInstance){
  // vérité. Les identifiants sont validés par le service, pas par une copie locale.
  const styles=[...DOCUMENT_STYLE_IDS];
  app.get('/document-template-choices',async r=>{const row=(await query('select quote_template_style,invoice_template_style from document_themes where organization_id=$1',[r.auth!.organizationId])).rows[0]||{};return {quote:isDocumentStyle(row.quote_template_style)?row.quote_template_style:DEFAULT_DOCUMENT_STYLE,invoice:isDocumentStyle(row.invoice_template_style)?row.invoice_template_style:DEFAULT_DOCUMENT_STYLE,styles,catalog:DOCUMENT_STYLES}});
- app.patch('/document-template-choices',async(r,reply)=>{const b:any=r.body||{};if(!isDocumentStyle(b.quote)||!isDocumentStyle(b.invoice))return reply.code(400).send({error:'INVALID_INPUT'});await query(`insert into document_themes(organization_id,accent,dark,font,radius,customized,quote_template_style,invoice_template_style) values($1,'#0b63ce','#0b1220','sans','round',false,$2,$3) on conflict(organization_id) do update set quote_template_style=excluded.quote_template_style,invoice_template_style=excluded.invoice_template_style,updated_at=now()`,[r.auth!.organizationId,b.quote,b.invoice]);return {quote:b.quote,invoice:b.invoice}});
+ app.patch('/document-template-choices',async(r,reply)=>{const b:any=r.body||{};if((b.quote!==undefined&&!isDocumentStyle(b.quote))||(b.invoice!==undefined&&!isDocumentStyle(b.invoice))||(b.quote===undefined&&b.invoice===undefined))return reply.code(400).send({error:'INVALID_INPUT'});const cur=(await query('select quote_template_style,invoice_template_style from document_themes where organization_id=$1',[r.auth!.organizationId])).rows[0]||{};const quote=b.quote??(isDocumentStyle(cur.quote_template_style)?cur.quote_template_style:DEFAULT_DOCUMENT_STYLE);const invoice=b.invoice??(isDocumentStyle(cur.invoice_template_style)?cur.invoice_template_style:DEFAULT_DOCUMENT_STYLE);await query(`insert into document_themes(organization_id,accent,dark,font,radius,customized,quote_template_style,invoice_template_style) values($1,'#0b63ce','#0b1220','sans','round',false,$2,$3) on conflict(organization_id) do update set quote_template_style=excluded.quote_template_style,invoice_template_style=excluded.invoice_template_style,updated_at=now()`,[r.auth!.organizationId,quote,invoice]);return {quote,invoice}});
  app.post('/documents/render/:type/:id',async(r,reply)=>{const type=(r.params as any).type as 'quote'|'invoice';if(!['quote','invoice'].includes(type))return reply.code(400).send({error:'INVALID_INPUT'});try{return await renderDocument(r.auth!.organizationId,(r.params as any).id,type)}catch(e:any){if(e.message==='NOT_FOUND')return reply.code(404).send({error:'NOT_FOUND'});if(e.message==='PDF_CONVERSION_UNAVAILABLE')return reply.code(503).send({error:'PDF_CONVERSION_UNAVAILABLE',message:'LibreOffice est requis pour convertir les modèles DOCX/ODT en PDF.'});throw e}});
  async function generated(request:any,reply:any,type:'quote'|'invoice',id:string,ext:'docx'|'odt'|'pdf'){
   try{
@@ -238,15 +238,44 @@ export async function documentsRoutes(app:FastifyInstance){
  });
  app.get('/documents/clients/:id.pdf',async(r,reply)=>{let x:any;try{x=await clientPdf(r.auth!.organizationId,(r.params as any).id)}catch(e:any){if(e?.message==='NOT_FOUND')return reply.code(404).send({error:'NOT_FOUND',message:'Client introuvable.'});throw e}reply.header('Content-Type','application/pdf').header('Content-Disposition',`inline; filename="fiche-client-${x.row.id}.pdf"`).send(x.buffer)});
  app.get('/documents/export-all.zip',async(r,reply)=>{
+   // Lot 3 P0 — export ZIP honnête : aucun échec silencieux (chaque échec est listé
+   // dans erreurs-export.json + manifest), empreintes via createHash importé (ESM,
+   // plus de require), comptabilité de TOUTES les activités, devis/factures au format
+   // PDF natif identique à l'écran (renderDocument), noms d'entrées dédoublonnés.
    const org=r.auth!.organizationId,zip=new AdmZip();
+   const failures:Array<{kind:string;id?:string;name?:string;error:string}>=[];
+   const usedNames=new Set<string>();
+   const addFile=(name:string,bytes:Buffer)=>{
+     let entry=name.replace(/\\/g,'/').replace(/^\/+|(?:\.\.[/\\])/g,'');
+     if(usedNames.has(entry)){const dot=entry.lastIndexOf('.');entry=dot>0?`${entry.slice(0,dot)}-${usedNames.size}${entry.slice(dot)}`:`${entry}-${usedNames.size}`;}
+     usedNames.add(entry);zip.addFile(entry,bytes);return entry;
+   };
+   const safeName=(name:any)=>String(name||'document').normalize('NFKD').replace(/[^A-Za-z0-9._-]+/g,'_').replace(/^\.+/,'').slice(0,150)||'document';
    const clients=(await query('select id,name from clients where organization_id=$1 order by name',[org])).rows;
-   const quotes=(await query('select id,number,document_type from quotes where organization_id=$1 order by created_at',[org])).rows;
+   const quotes=(await query('select id,number,document_type,activity_id from quotes where organization_id=$1 order by created_at',[org])).rows;
    const suppliers=(await query('select id,name from suppliers where organization_id=$1 order by name',[org])).rows;
-   for(const c of clients){try{const x=await clientPdf(org,c.id);zip.addFile(`fiches-clients/fiche-${String(c.name||c.id).replace(/[^A-Za-z0-9_-]/g,'_')}-${c.id}.pdf`,x.buffer)}catch{}}
-   for(const d of quotes){try{const x=await quotePdf(org,d.id);zip.addFile(`${d.document_type==='invoice'?'factures':'devis'}/${String(d.number||d.id).replace(/[^A-Za-z0-9_-]/g,'_')}.pdf`,x.buffer)}catch{}}
-   for(const s of suppliers){try{const x=await supplierPdf(org,s.id);zip.addFile(`fournisseurs/fiche-${String(s.name||s.id).replace(/[^A-Za-z0-9_-]/g,'_')}-${s.id}.pdf`,x.buffer)}catch{}}
-   const aid=(await query('select id from activities where organization_id=$1 and active=true order by created_at limit 1',[org])).rows[0]?.id;
-   if(aid){try{const {accountingReportPdf}=await import('../services/accounting-report.js');const year=Number((r.query as any)?.year)||new Date().getFullYear();const x=await accountingReportPdf(org,aid,year);zip.addFile(`comptabilite/comptabilite-${year}.pdf`,x.buffer)}catch{}}
+   let clientsIncluded=0,quotesIncluded=0,suppliersIncluded=0,accountingIncluded=0;
+   for(const c of clients){try{const x=await clientPdf(org,c.id);addFile(`fiches-clients/fiche-${safeName(c.name||c.id)}-${c.id}.pdf`,x.buffer);clientsIncluded++;}catch(e:any){failures.push({kind:'client',id:String(c.id),name:String(c.name||''),error:String(e?.message||e)});}}
+   for(const d of quotes){
+     const folder=d.document_type==='invoice'?'factures':d.document_type==='credit_note'?'avoirs':'devis';
+     try{
+       let buffer:Buffer;
+       if(d.document_type==='quote'||d.document_type==='invoice'){
+         const rendered=await renderDocument(org,d.id,d.document_type);
+         buffer=await readPrivateObject(String((rendered.keys as any).pdf));
+       }else{
+         buffer=(await quotePdf(org,d.id)).buffer;
+       }
+       addFile(`${folder}/${safeName(d.number||d.id)}-${String(d.id).slice(0,8)}.pdf`,buffer);quotesIncluded++;
+     }catch(e:any){failures.push({kind:'document',id:String(d.id),name:String(d.number||''),error:String(e?.message||e)});}
+   }
+   for(const s of suppliers){try{const x=await supplierPdf(org,s.id);addFile(`fournisseurs/fiche-${safeName(s.name||s.id)}-${s.id}.pdf`,x.buffer);suppliersIncluded++;}catch(e:any){failures.push({kind:'supplier',id:String(s.id),name:String(s.name||''),error:String(e?.message||e)});}}
+   const activities=(await query('select id,name from activities where organization_id=$1 and active=true order by created_at',[org])).rows;
+   const year=Number((r.query as any)?.year)||new Date().getFullYear();
+   for(const a of activities){
+     try{const {accountingReportPdf}=await import('../services/accounting-report.js');const x=await accountingReportPdf(org,a.id,year);addFile(`comptabilite/${safeName(a.name||a.id)}-${String(a.id).slice(0,8)}/comptabilite-${year}.pdf`,x.buffer);accountingIncluded++;}
+     catch(e:any){failures.push({kind:'accounting',id:String(a.id),name:String(a.name||''),error:String(e?.message||e)});}
+   }
    const company=(await query('select id,name,activity,custom_activity,siren,siret,legal_form,address,postal_code,city,website,configuration_data,configuration_incomplete,created_at,updated_at from organizations where id=$1',[org])).rows[0]||{};
    const signature=(await query('select enabled,first_name,last_name,job_title,company,phone,website,address,extra,include_quotes,include_invoices,include_professional,signature_html,signature_text,updated_at from email_signatures where organization_id=$1',[org])).rows[0]||null;
    const interventions=(await query('select a.id,a.client_id,c.name as client_name,a.label,a.address,a.is_default,a.is_active,a.created_at,a.updated_at from client_intervention_addresses a join clients c on c.id=a.client_id and c.organization_id=a.organization_id where a.organization_id=$1 order by c.name,a.created_at',[org])).rows;
@@ -254,27 +283,34 @@ export async function documentsRoutes(app:FastifyInstance){
    const storedDocs=(await query("select id,original_name,mime_type,size_bytes,storage_key,status,sha256,created_at from documents where organization_id=$1 and status not in ('deleted','purged') order by created_at",[org])).rows;
    const templates=(await query('select id,activity_id,document_type,name,mime_type,size_bytes,storage_key,active,source,file_format,mapping_status,version,created_at,updated_at from document_templates where organization_id=$1 order by created_at',[org])).rows;
    const generated=(await query('select id,activity_id,quote_id,document_type,template_id,docx_key,odt_key,pdf_key,created_at from generated_documents where organization_id=$1 order by created_at',[org])).rows;
-   const safeName=(name:any)=>String(name||'document').normalize('NFKD').replace(/[^A-Za-z0-9._-]+/g,'_').replace(/^\.+/,'').slice(0,150)||'document';
-   // Bloc 14 — empreinte SHA-256 calculée sur les octets exportés (index des justificatifs).
    const fileHashes=new Map<string,string>();
-   const addStoredFile=async(key:any,archiveName:string,docId?:string)=>{if(!key)return false;try{const bytes=await readPrivateObject(String(key));const safe=archiveName.replace(/\\/g,'/').replace(/^\/+|(?:\.\.[/\\])/g,'');zip.addFile(safe,bytes);if(docId)fileHashes.set(String(docId),require('node:crypto').createHash('sha256').update(bytes).digest('hex'));return true}catch{return false}};
-   const putJson=(name:string,data:any)=>zip.addFile(name,Buffer.from(JSON.stringify(data,null,2),'utf8'));
+   const includedStored=new Set<string>();
+   const addStoredFile=async(key:any,archiveName:string,docId?:string)=>{
+     if(!key)return false;
+     try{
+       const bytes=await readPrivateObject(String(key));
+       addFile(archiveName,bytes);
+       if(docId){fileHashes.set(String(docId),createHash('sha256').update(bytes).digest('hex'));includedStored.add(String(docId));}
+       return true;
+     }catch(e:any){failures.push({kind:'stored-file',id:docId,name:archiveName,error:String(e?.message||e)});return false;}
+   };
+   const putJson=(name:string,data:any)=>addFile(name,Buffer.from(JSON.stringify(data,null,2),'utf8'));
    putJson('entreprise/identite-legale.json',company);
    putJson('entreprise/signature-email.json',signature);
    putJson('entreprise/adresses-intervention-clients.json',interventions);
    putJson('journal/evenements.json',journal);
-   putJson('documents/index.json',storedDocs.map(({storage_key,...row}:any)=>({...row,storedInArchive:storedDocs.some((d:any)=>d.id===row.id)})));
    let storedCount=0;
    for(const d of storedDocs){if(await addStoredFile(d.storage_key,`documents/fichiers/${safeName(d.id)}-${safeName(d.original_name)}`,d.id))storedCount++;}
-   // Bloc 14 — index des justificatifs (nom stable, empreinte, taille, date d'export).
+   putJson('documents/index.json',storedDocs.map(({storage_key,...row}:any)=>({...row,storedInArchive:includedStored.has(String(row.id)),sha256Exported:fileHashes.get(String(row.id))||null})));
    {const {attachmentsIndex}=await import('../services/accounting-export.js');
     const idx=attachmentsIndex(storedDocs as any,fileHashes);
-    zip.addFile('comptabilite/justificatifs-index.csv',Buffer.from(['Fichier;Empreinte SHA-256;Taille (octets);Date d\'export'].concat(idx.map(x=>[x.file,x.sha256,String(x.size),x.exportedOn].join(';'))).join('\n'),'utf8'));}
+    addFile('comptabilite/justificatifs-index.csv',Buffer.from(['Fichier;Empreinte SHA-256;Taille (octets);Date d\'export'].concat(idx.map(x=>[x.file,x.sha256,String(x.size),x.exportedOn].join(';'))).join('\n'),'utf8'));}
    putJson('modeles-documents/index.json',templates.map(({storage_key,...row}:any)=>row));
    for(const t of templates)await addStoredFile(t.storage_key,`modeles-documents/${safeName(t.id)}-${safeName(t.name)}`);
    putJson('documents-generes/index.json',generated.map(({docx_key,odt_key,pdf_key,...row}:any)=>row));
    for(const g of generated){for(const [ext,key] of [['docx',g.docx_key],['odt',g.odt_key],['pdf',g.pdf_key]] as const)if(key)await addStoredFile(key,`documents-generes/${safeName(g.id)}.${ext}`);}
-   putJson('export-manifest.json',{formatVersion:3,generatedAt:new Date().toISOString(),organizationId:org,contents:{clients:clients.length,quotes:quotes.length,suppliers:suppliers.length,storedDocuments:storedDocs.length,storedDocumentsIncluded:storedCount,interventionAddresses:interventions.length,templates:templates.length,generatedDocuments:generated.length,journalEvents:journal.length,signatureIncluded:Boolean(signature)},security:{oauthTokensIncluded:false,secretsIncluded:false,crossOrganizationDataIncluded:false}});
-   const buffer=zip.toBuffer();return reply.header('Content-Type','application/zip').header('Content-Disposition','attachment; filename="aurion-donnees.zip"').header('Cache-Control','no-store').send(buffer);
+   if(failures.length)putJson('erreurs-export.json',{generatedAt:new Date().toISOString(),failureCount:failures.length,failures});
+   putJson('export-manifest.json',{formatVersion:4,generatedAt:new Date().toISOString(),organizationId:org,contents:{clients:clients.length,clientsIncluded,quotes:quotes.length,quotesIncluded,suppliers:suppliers.length,suppliersIncluded,activities:activities.length,accountingReportsIncluded:accountingIncluded,storedDocuments:storedDocs.length,storedDocumentsIncluded:storedCount,interventionAddresses:interventions.length,templates:templates.length,generatedDocuments:generated.length,journalEvents:journal.length,signatureIncluded:Boolean(signature)},failures:failures.length,security:{oauthTokensIncluded:false,secretsIncluded:false,crossOrganizationDataIncluded:false}});
+   const buffer=zip.toBuffer();return reply.header('Content-Type','application/zip').header('Content-Disposition','attachment; filename="aurion-donnees.zip"').header('Cache-Control','no-store').header('X-Aurion-Export-Failures',String(failures.length)).send(buffer);
  });
 }

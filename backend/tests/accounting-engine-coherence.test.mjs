@@ -20,8 +20,7 @@ test('le kilométrage comptable ne compte que celui refacturé au client', () =>
   // Une seule règle partagée par le PDF, le CSV et l'estimation des cotisations.
   assert.match(report, /export function mileageAccounting\(document: any\)/);
   assert.match(report, /billed: mode === 'client_price' \? total : 0/);
-  assert.match(report, /internalDirect: mode === 'margin' \? \(internalRate > 0 \? km \* internalRate : total\) : 0/);
-  assert.match(report, /const billedMileageHt = mileageAccounting\(document\)\.billed;/);
+  assert.match(report, /internalDirect: internalMileageCost\(document\)/); // lot2: coût km interne aussi en client_price
   assert.match(report, /const mileage=mileageAccounting\(r\);/);
   assert.match(report, /const mileage=mileageAccounting\(q\);/);
   assert.match(report, /'Frais km internes'/);
@@ -36,14 +35,16 @@ test('les coûts directs ne comptent le kilométrage en marge qu’une seule foi
   const report = read('../src/services/accounting-report.ts');
   // Même expression de coût interne dans le KPI et dans le PDF : mode margin uniquement,
   // jamais le supplément refacturé au client.
-  assert.match(accounting, /case when q\.mileage_mode='margin' then case when coalesce\(q\.mileage_internal_rate,0\)>0 then coalesce\(q\.mileage_km,0\)\*q\.mileage_internal_rate else coalesce\(q\.mileage_total,0\) end/);
-  assert.match(report, /case when q\.mileage_mode='margin'[\s\S]*?coalesce\(q\.mileage_km,0\)\*q\.mileage_internal_rate[\s\S]*?else coalesce\(q\.mileage_total,0\)/);
-  assert.match(report, /else 0 end\+coalesce\(q\.labor_internal_cost_ht,0\)/);
+  // Lot2 : coût km interne dans tous les modes si taux interne, une seule fois dans base_cost ;
+  // le PDF réutilise monthlyAccounting (source unique) au lieu d'une requête parallèle.
+  assert.match(accounting, /coalesce\(cp\.mileage_internal_rate,0\)>0 then coalesce\(cp\.mileage_km,0\)\*cp\.mileage_internal_rate/);
+  assert.match(accounting, /internal_mileage\+purchase_vat_definitive/);
+  assert.match(report, /monthlyAccounting\(organizationId,activityId,year\)/);
 });
 
 test('les sorties de trésorerie ne comptent que les coûts réels, jamais le coefficient commercial', () => {
   const business = read('../src/routes/business.ts');
-  assert.match(business, /const p=Number\(x\.part_cost\|\|0\)\+Number\(x\.shipping_cost\|\|0\)\+Number\(x\.labor_internal_cost_ht\|\|0\)\+mileageCost/);
+  assert.match(business, /const directCost=\(x:any\)=>Number\(x\.part_cost\|\|0\)\+Number\(x\.shipping_cost\|\|0\)\+Number\(x\.labor_internal_cost_ht\|\|0\)\+internalMileageCost\(x\)/);
   assert.doesNotMatch(business, /const p=Number\(x\.part_cost\|\|0\)\+coefficientMarkup/);
   assert.match(business, /const forecastExpenses=rows\.reduce/);
   assert.doesNotMatch(business, /return n\+Number\(x\.part_cost\|\|0\)\+coefficientMarkup/);

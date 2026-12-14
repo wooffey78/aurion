@@ -6,12 +6,14 @@ import { renderDocument } from '../services/document-renderer.js';
 import { readFile, unlink } from 'node:fs/promises';
 import { profileFor, defaultCgvFor, listProfiles, PROFILE_CODES } from '../services/profiles.js';
 import { computePricing } from '../services/pricing.js';
+import { resolveQuoteCalculation, roundMoney, toCents, centsToEuros, sumLineCents, linesHtToTtcCents } from '../services/quote-calculation-input.js';
 import { pricingWithWorkbookEngine } from '../services/calc-engine/pricing-adapter.js';
 import { AurionError } from '../services/errors.js';
 import { sendOrgMail, mailConfigured } from '../services/mail.js';
 import { loadAppointment, syncAppointment } from '../services/calendar.js';
 import { clientSummary } from '../services/clients.js';
 import { monthlyAccounting } from '../services/accounting.js';
+import { collectedPaymentsCte, internalMileageCost, purchaseVatTreatment, socialZeroWarning } from '../services/collected-revenue.js';
 import { queueOutboxEmail, flushOutbox, outboxCount } from '../services/email-outbox.js';
 import { documentForecastEntries } from '../services/document-forecast.js';
 import { accountingReportCsv } from '../services/accounting-report.js';
@@ -226,6 +228,7 @@ const quoteCreateInputSchema = z.object({
   mileageRate: numericInput, mileageInternalRate: numericInput, mileageClientRate: numericInput,
   coefficientValue: numericInput, laborSellingHt: numericInput, laborInternalCostHt: numericInput,
   finalPriceTtc: numericInput, partCost: numericInput, partQuantity: numericInput,
+  discountTtc: numericInput, consumablesCostHt: numericInput,
   allowLoss: z.boolean().optional(), catalogPricing: z.boolean().optional(), sendEmail: z.boolean().optional(),
   invoiceAddressSource: z.enum(['client','intervention','free']).optional(), billingAddress: z.string().max(1000).optional(),
   contributions: z.array(z.object({ name: z.string().max(160).optional(), rate: numericInput, basis: z.string().max(120).optional(), mandatory: z.boolean().optional(), variable: z.boolean().optional() }).passthrough()).max(100).optional(),
@@ -270,7 +273,7 @@ const invoicePaymentInputSchema = z.object({
   amount: numericInput, paymentMethod: z.enum(['transfer','card','cash','cheque','crypto']).optional(),
   paidAt: z.string().max(40).optional(), reference: z.string().max(160).optional(), note: z.string().max(2000).optional(),
 }).passthrough();
-const round2=(n:number)=>Math.round((n+Number.EPSILON)*100)/100;
+const round2=(n:number)=>roundMoney(n);
 // Bloc 4 — normalisation des mentions électroniques (jamais de valeur inventée : un champ
 // invalide est refusé explicitement, laissable vide hors factures électroniques).
 function einvoiceCategoryInput(v:any):string|null{
@@ -402,7 +405,7 @@ async function saveItems(executor:SqlExecutor,quoteId:string,org:string,activity
       ?Math.max(0,Number(item.saleCoefficientPercent??defaultCoefficient))
       :0;
     const euroCoefficient=coefficientBasis==='purchase'&&coefficientUnit==='euro'?Math.max(0,Number(coefficientValue||0)):0;
-    const unitPrice=item.unitPrice!==null&&item.unitPrice!==undefined?Math.max(0,Number(item.unitPrice)):Math.max(0,Number(item.unitCost||0)*(1+coefficient/100)+euroCoefficient);
+    const unitPrice=item.unitPrice!==null&&item.unitPrice!==undefined?Math.max(0,Number(item.unitPrice)):centsToEuros((toCents(item.unitCost||0)*(10000n+toCents(coefficient))+5000n)/10000n+toCents(euroCoefficient));
     await executor.query('insert into quote_items(quote_id,position,label,quantity,unit_cost,part_id,sale_coefficient_percent,unit_price,photo_key,activity_category,kind) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',[quoteId,position,item.label,item.quantity,item.unitCost,item.partId,coefficient,unitPrice,part?.photo_key||null,item.activityCategory?String(item.activityCategory):null,item.kind==='service'?'service':'part']);
   }
 }
@@ -416,13 +419,13 @@ async function catalogQuoteTarget(org:string,activityId:string,intervention:stri
   // en HT reconstitué) CUMULENT au TTC facturé au client : le prix piloté par le catalogue
   // additionne la prestation principale ET toutes les prestations complémentaires — jamais
   // la seule prestation principale (règle : TTC client = cumul des prestations, temps réel).
-  const extras=items.filter(i=>i.kind==='service').reduce((t,i)=>t+(Number(i.quantity)||0)*Number(i.unitPrice||0)*(1+vatRate/100),0);
+  const extrasCents=linesHtToTtcCents(items.filter(i=>i.kind==='service').map(i=>({quantity:i.quantity,unitPriceHt:i.unitPrice||0})),vatRate);
   // 15.4.70 — le matériel vendu (prix de vente HT renseigné) entre lui aussi dans le TTC
   // client : une pièce ajoutée avec un prix de vente ne peut plus rester invisible du total.
-  const partsSale=items.filter(i=>i.kind!=='service'&&i.unitPrice!==null&&i.unitPrice!==undefined).reduce((t,i)=>t+(Number(i.quantity)||0)*Number(i.unitPrice||0)*(1+vatRate/100),0);
-  const total=Number(service?.default_price||0)+extras+partsSale;
-  if(!Number.isFinite(total)||total<0)throw new AurionError('INVALID_INPUT','Prix catalogue de prestation invalide.');
-  return round2(total);
+  const partsSaleCents=linesHtToTtcCents(items.filter(i=>i.kind!=='service'&&i.unitPrice!==null&&i.unitPrice!==undefined).map(i=>({quantity:i.quantity,unitPriceHt:i.unitPrice||0})),vatRate);
+  const totalCents=toCents(service?.default_price||0)+extrasCents+partsSaleCents;
+  if(totalCents<0n)throw new AurionError('INVALID_INPUT','Prix catalogue de prestation invalide.');
+  return centsToEuros(totalCents);
 }
 const summarize=(items:QuoteItem[])=>items.map(i=>`${i.quantity} × ${i.label}`).join(' ; ');
 // Bloc 11 — fiche client créée AVEC le document (même transaction, jamais partielle).
@@ -485,13 +488,13 @@ async function orgFiscalOptions(orgId:string){
 // Bloc 8 — instantané du référentiel appliqué au document (version, source, catégories réellement
 // utilisées) : rend les calculs historiques reproductibles et rend visible toute catégorie « non renseignée ».
 function buildCategorySnapshot(aid:string,items:QuoteItem[],docCategory:string|null){
-  const lines=items.map(i=>({amountHt:i.quantity*Number(i.unitPrice??(i.unitCost||0)),category:i.activityCategory}));
+  const lines=items.map(i=>({amountHt:centsToEuros(sumLineCents([{quantity:i.quantity,unitAmount:i.unitPrice??(i.unitCost||0)}])),category:i.activityCategory}));
   const split=splitByCategory(lines,docCategory,[BUILTIN_REFERENTIAL_2026],new Date().toISOString().slice(0,10));
   return {version:split.version,effectiveFrom:split.effectiveFrom,source:split.source,activityId:aid,docCategory:docCategory||null,categories:split.rows.map(r=>({category:r.category,caHt:r.caHt}))};
 }
-const pricedParts=(items:QuoteItem[])=>items.reduce((t,i)=>t+i.quantity*i.unitCost,0);
+const pricedParts=(items:QuoteItem[])=>centsToEuros(sumLineCents(items.map(i=>({quantity:i.quantity,unitAmount:i.unitCost}))));
 /** Coût d'achat des pièces : somme des lignes si elles portent un coût, sinon la valeur saisie. */
-function partsCost(items:QuoteItem[],fallback:unknown){return items.some(i=>i.unitCost>0)?round2(items.reduce((t,i)=>t+i.quantity*i.unitCost,0)):Number(fallback??0)}
+function partsCost(items:QuoteItem[],fallback:unknown){return items.some(i=>i.unitCost>0)?pricedParts(items):Number(fallback??0)}
 async function prepareQuoteCalculation(org:string,activityId:string,body:any,current:any={}){
   const effective=(...keys:string[])=>{
     const fromBody=firstDefined(body,...keys); if(fromBody!==undefined) return fromBody;
@@ -518,15 +521,19 @@ async function prepareQuoteCalculation(org:string,activityId:string,body:any,cur
   const partItems=items.filter(i=>i.kind!=='service');
   const partQuantity=Math.max(1,partItems.reduce((total,item)=>total+(Number(item.quantity)||0),0));
   const rawPart=partItems.some(i=>i.unitCost>0)
-    ?round2(partItems.reduce((total,item)=>total+item.quantity*item.unitCost,0))
+    ?centsToEuros(sumLineCents(partItems.map(item=>({quantity:item.quantity,unitAmount:item.unitCost}))))
     :(optionalNumber(effective('partCost','part_cost'),'Coût des pièces',0,1e9)??0);
   const shippingCost=optionalNumber(effective('shippingCost','shipping_cost'),'Livraison',0,1e9)??0;
   const mileageKm=optionalNumber(effective('mileageKm','mileage_km'),'Kilométrage',0,1e7)??0;
   const mileageInternalRate=optionalNumber(effective('mileageInternalRate','mileage_internal_rate','mileageRate','mileage_rate'),'Coût kilométrique interne',0,1e4)??0;
   const mileageClientRate=optionalNumber(effective('mileageClientRate','mileage_client_rate','mileageRate','mileage_rate')??mileageInternalRate,'Tarif kilométrique client',0,1e4)??0;
   const mileageMode=enumValue(effective('mileageMode','mileage_mode'),['margin','client_price'] as const,'margin');
-  const laborRaw=effective('laborSellingHt','labor_selling_ht');
-  const laborSellingHt=laborRaw===undefined||laborRaw===null||laborRaw===''?undefined:optionalNumber(laborRaw,'Prix de vente main-d’œuvre',0,1e9);
+  // Lot 1 — résolution PATCH partiel : absent = valeur stockée, null = effacement
+  // explicite, TTC manuel > catalogue, base hors km (pas de double kilométrage),
+  // main-d'œuvre explicite distinguée de la main-d'œuvre dérivée.
+  const resolved=resolveQuoteCalculation(body,current);
+  const laborSellingHt=resolved.laborSellingHt===undefined?undefined:optionalNumber(resolved.laborSellingHt,'Prix de vente main-d’œuvre',0,1e9)??undefined;
+  const laborExplicit=resolved.laborExplicit;
   const laborInternalCostHt=optionalNumber(effective('laborInternalCostHt','labor_internal_cost_ht'),'Coût interne main-d’œuvre',0,1e9)??0;
   const vatRate=requiredNumber(effective('vatRate','vat_rate'),'TVA',0,100);
   const contributionOverrides=firstDefined(body,'contributions')!==undefined
@@ -534,21 +541,23 @@ async function prepareQuoteCalculation(org:string,activityId:string,body:any,cur
     :firstDefined(current,'contribution_snapshot');
   const contributions=await documentContributions(org,activityId,{...body,contributions:contributionOverrides});
   const contributionRates=contributions.map((c:any)=>({...c,rate:optionalNumber(c.rate,'Taux de cotisation',0,99.99)??0}));
-  let targetTtc=requiredNumber(firstDefined(body,'finalPriceTtc','final_price_ttc','totalTtc','total_ttc')??0,'Prix TTC',0,1e9);
-  const catalogPricing=Boolean(firstDefined(body,'catalogPricing','catalog_pricing')??false);
-  if(catalogPricing===true){
+  let targetTtc=requiredNumber(resolved.targetTtc??0,'Prix TTC',0,1e9);
+  let catalogPricing=resolved.catalogPricing;
+  if(resolved.targetSource==='catalog'){
     const catalogTarget=await catalogQuoteTarget(org,activityId,String(effective('intervention')||''),items,vatRate,selectedValue,unit,basis);
     if(catalogTarget>0)targetTtc=catalogTarget;
+    else catalogPricing=false;
   }
   const targetNetValue=firstDefined(body,'targetNet','target_net','minimumProfit','minimum_profit')??0;
   // Prompt 03 — remise TTC traçable : déduite du prix cible par le moteur (l'instantané du
   // document conserve listPriceTtc et discountTtc via le résultat complet).
-  const discountTtc=optionalNumber(effective('discountTtc','discount_ttc'),'Remise TTC',0,1e9)??0;
+  const discountTtc=optionalNumber(resolved.discountTtc,'Remise TTC',0,1e9)??0;
+  const consumablesCostHt=optionalNumber(resolved.consumablesCostHt,'Consommables',0,1e9)??0;
   const pricingInput={
     partCost:rawPart,
     partQuantity,
     shippingCost,
-    consumablesCostHt:optionalNumber(effective('consumablesCostHt','consumables_cost_ht'),'Consommables',0,1e9)??0,
+    consumablesCostHt,
     discountTtc,
     mileageKm,
     mileageRate:mileageClientRate,
@@ -573,7 +582,7 @@ async function prepareQuoteCalculation(org:string,activityId:string,body:any,cur
   // xlsx : résultat du classeur recalculé par LibreOffice, toute erreur remonte explicitement
   // (jamais de repli silencieux ni de valeur par défaut). Traçabilité : logs [calc-engine].
   const engineOutcome=await pricingWithWorkbookEngine(pricingInput,p);
-  return {items,basis,unit,selectedValue,partCoefficient,laborCoefficient,partQuantity,rawPart,shippingCost,mileageKm,mileageInternalRate,mileageClientRate,mileageTotal:engineOutcome.result.mileageTotal,mileageMode,laborSellingHt,laborInternalCostHt,vatRate,contributions:contributionRates,targetTtc,catalogPricing,p:engineOutcome.result};
+  return {items,basis,unit,selectedValue,partCoefficient,laborCoefficient,partQuantity,rawPart,shippingCost,mileageKm,mileageInternalRate,mileageClientRate,mileageTotal:engineOutcome.result.mileageTotal,mileageMode,laborSellingHt,laborExplicit,laborInternalCostHt,vatRate,contributions:contributionRates,targetTtc,baseTargetTtc:targetTtc,discountTtc,consumablesCostHt,catalogPricing,p:engineOutcome.result};
 }
 async function documentContributions(org:string,activityId:string,body:any){
   const rows=(await query(`select c.name,c.rate,c.basis,c.mandatory,c.variable,c.source from activity_contributions c
@@ -750,7 +759,7 @@ async function saveActivityProfileOverride(org:string,activityId:string,profileC
 
 export async function businessRoutes(app:FastifyInstance){
   app.addHook('preHandler',app.requireAuth);
-  app.get('/activities',async r=>{await syncPrimaryActivityFromOrganization(r.auth!.organizationId);return (await query(`select id,code,name,description,legal_form,cgv_text,active,urssaf_rate,vat_rate,configuration_defined,default_part_coefficient_percent,default_labor_coefficient_percent,payment_terms,insurance_info,mediator_info,legal_notes,quote_validity_days,margin_min_percent,social_regime,vat_regime,social_auto_detected,vat_auto_detected,(select profile_code from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_code,(select origin from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_origin,(select chosen_at from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_chosen_at,(select chosen_from_proposal from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_chosen_from,coalesce((select json_agg(json_build_object('name',ac.name,'rate',ac.rate,'basis',ac.basis,'mandatory',ac.mandatory,'variable',ac.variable,'source',ac.source) order by ac.position,ac.name) from activity_contributions ac where ac.activity_id=activities.id),'[]'::json) contributions from activities where organization_id=$1 order by active desc,name`,[r.auth!.organizationId])).rows});
+  app.get('/activities',async r=>{await syncPrimaryActivityFromOrganization(r.auth!.organizationId);return (await query(`select id,code,name,description,legal_form,cgv_text,active,(logo_key is not null) as has_logo,urssaf_rate,vat_rate,configuration_defined,default_part_coefficient_percent,default_labor_coefficient_percent,payment_terms,insurance_info,mediator_info,legal_notes,quote_validity_days,margin_min_percent,social_regime,vat_regime,social_auto_detected,vat_auto_detected,(select profile_code from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_code,(select origin from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_origin,(select chosen_at from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_chosen_at,(select chosen_from_proposal from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_chosen_from,coalesce((select json_agg(json_build_object('name',ac.name,'rate',ac.rate,'basis',ac.basis,'mandatory',ac.mandatory,'variable',ac.variable,'source',ac.source) order by ac.position,ac.name) from activity_contributions ac where ac.activity_id=activities.id),'[]'::json) contributions from activities where organization_id=$1 order by active desc,name`,[r.auth!.organizationId])).rows});
   app.get('/profiles',async()=>listProfiles());
   // Prompt 02 — versionnage du catalogue : version en vigueur (code + table 104), provenance
   // et date d'effet, historique des versions connues. Les clients existants ignorent ces
@@ -783,13 +792,17 @@ export async function businessRoutes(app:FastifyInstance){
     const aid=await ensureActivity(r,activityId(r));
     const fiscal=await orgFiscalOptions(org);
     const byCat=aid?await categoryAccounting(org,aid,year):null;
-    const caVent=byCat?.rows.filter(x=>['vente_bic','specific'].includes(String(x.category))).reduce((t,x)=>t+x.caHt,0)||0;
+    // Base encaissée (categoryAccounting). 'specific' n'est plus compté en vente et le
+    // non-affecté n'est plus invisible : les deux entrent dans le plafond global.
+    const caVent=byCat?.rows.filter(x=>String(x.category)==='vente_bic').reduce((t,x)=>t+x.caHt,0)||0;
     const caServices=byCat?.rows.filter(x=>['services_bic','services_bnc','services_bnc_cipav'].includes(String(x.category))).reduce((t,x)=>t+x.caHt,0)||0;
+    const caOther=Math.max(0,Math.round(((byCat?.caHt||0)-caVent-caServices)*100)/100);
     const marginsCfg=await fiscalAlertMargins(org);
     // Prompt 04 — seuils VERSIONNÉS : la version en vigueur à la date du jour est lue dans
     // regulatory_thresholds (105) avec repli déterministe sur les constantes documentées.
     const thresholds=await loadThresholdsRef(`${year}-12-31`);
-    const statuses=thresholdStatuses([{kind:'vente' as MicroCategoryForThreshold,caHt:caVent},{kind:'services' as MicroCategoryForThreshold,caHt:caServices}],year,marginsCfg,thresholds);
+    // 3e entrée = CA specific/non affecté : compté dans le plafond global (somme), pas dans la ligne vente (find = 1re entrée).
+    const statuses=thresholdStatuses([{kind:'vente' as MicroCategoryForThreshold,caHt:caVent},{kind:'services' as MicroCategoryForThreshold,caHt:caServices},{kind:'vente' as MicroCategoryForThreshold,caHt:caOther}],year,marginsCfg,thresholds);
     try{await recordThresholdAlerts(org,year,statuses)}catch(e:any){r.log.warn({err:String(e?.message||e)},'fiscal alerts journal skipped')}
     return {
       year,
@@ -980,7 +993,7 @@ export async function businessRoutes(app:FastifyInstance){
       throw e;
     }
   });
-  app.delete('/activities/:id',async(r,reply)=>{const id=(r.params as any).id;const count=await query('select count(*)::int n from activities where organization_id=$1 and active=true',[r.auth!.organizationId]);if(Number(count.rows[0].n)<=1)return reply.code(400).send({error:'LAST_ACTIVITY',message:'Il faut conserver au moins une activité.'});const used=await query('select ((select count(*) from clients where activity_id=$1)+(select count(*) from quotes where activity_id=$1)+(select count(*) from appointments where activity_id=$1))::int n',[id]);if(Number(used.rows[0].n)>0)return reply.code(409).send({error:'ACTIVITY_NOT_EMPTY',message:'Cette activité contient encore des clients, devis ou rendez-vous : supprimez-les d’abord.'});const x=await query('delete from activities where id=$1 and organization_id=$2',[id,r.auth!.organizationId]);if(!x.rowCount)return reply.code(404).send({error:'NOT_FOUND'});return {ok:true}});
+  app.delete('/activities/:id',async(r,reply)=>{const id=(r.params as any).id;const count=await query('select count(*)::int n from activities where organization_id=$1 and active=true',[r.auth!.organizationId]);if(Number(count.rows[0].n)<=1)return reply.code(400).send({error:'LAST_ACTIVITY',message:'Il faut conserver au moins une activité.'});const used=await query('select ((select count(*) from clients where activity_id=$1)+(select count(*) from quotes where activity_id=$1)+(select count(*) from appointments where activity_id=$1))::int n',[id]);if(Number(used.rows[0].n)>0)return reply.code(409).send({error:'ACTIVITY_NOT_EMPTY',message:'Cette activité contient encore des clients, devis ou rendez-vous : supprimez-les d’abord.'});const logoKey=(await query('select logo_key from activities where id=$1 and organization_id=$2',[id,r.auth!.organizationId])).rows[0]?.logo_key;const x=await query('delete from activities where id=$1 and organization_id=$2',[id,r.auth!.organizationId]);if(!x.rowCount)return reply.code(404).send({error:'NOT_FOUND'});if(logoKey){try{await deletePrivateObject(String(logoKey))}catch{/* déjà absent */}}return {ok:true}});
   // 15.4.52 — « Suggestions métier » : enrichissement DÉDOUBLONNÉ du catalogue (profil + détection
   // automatique dans les documents émis) avec comptes exhaustifs {added, alreadyPresent, totals}.
   // L'événement de journal porte les MÊMES chiffres que la réponse : notif et compteur du
@@ -1022,21 +1035,24 @@ export async function businessRoutes(app:FastifyInstance){
     // par POST /activities/:id/profile-choice (action dédiée et journalisée).
     if(b.profileCode&&PROFILE_CODES.includes(b.profileCode))await saveActivityProfileOverride(r.auth!.organizationId,id,b.profileCode);
     if(b.autoFiscalDetect===false)await query('update activities set social_auto_detected=false,vat_auto_detected=false where id=$1 and organization_id=$2',[id,r.auth!.organizationId]);
-    if(b.legalForm&&b.autoFiscalDetect!==false){
+    // Lot 3 — détection fiscale seulement sur demande EXPLICITE ; un PATCH de nom/CGV
+    // ne réécrit ni les taux ni les CGV. Une valeur fournie dans ce PATCH gagne toujours.
+    if(b.legalForm&&b.autoFiscalDetect===true){
       const a=x.rows[0],p=profileFor(a.name,a.description||'',b.profileCode);
       const detected=detectFiscalSettings(String(b.legalForm),p.code,a.name,a.description||'',{annualRevenueHt:b.annualRevenueHt??null,vatRegime:b.vatRegime??null,nafCode:b.nafCode??null});
-      const keepManualSocial=a.social_auto_detected===false&&b.urssafRate!==undefined;
-      const keepManualVat=a.vat_auto_detected===false&&b.vatRate!==undefined;
+      const keepManualSocial=b.urssafRate!==undefined;
+      const keepManualVat=b.vatRate!==undefined;
       const socialRate=keepManualSocial?Number(urssafRate):detected.socialRate;
       const vatRateDetected=keepManualVat?Number(vatRate):detected.vatRate;
       const socialDetected=!keepManualSocial,vatDetected=!keepManualVat;
       const cgv=defaultCgvFor(p.code,p.title,String(b.legalForm||''));
-      await query('update activities set urssaf_rate=$1,vat_rate=coalesce($2,vat_rate),social_regime=$3,vat_regime=$4,cgv_text=$5,social_auto_detected=$6,vat_auto_detected=$7,updated_at=now() where id=$8 and organization_id=$9',[socialRate,vatRateDetected,detected.socialRegime,detected.vatRegime,cgv,socialDetected,vatDetected,id,r.auth!.organizationId]);
+      await query('update activities set urssaf_rate=$1,vat_rate=coalesce($2,vat_rate),social_regime=$3,vat_regime=$4,cgv_text=coalesce(nullif(cgv_text,\'\'),$5),social_auto_detected=$6,vat_auto_detected=$7,updated_at=now() where id=$8 and organization_id=$9',[socialRate,vatRateDetected,detected.socialRegime,detected.vatRegime,cgv,socialDetected,vatDetected,id,r.auth!.organizationId]);
       if(socialDetected||vatDetected)await saveContributionPresets(r.auth!.organizationId,id,detected.contributions);
-      x.rows[0].urssaf_rate=socialRate;x.rows[0].vat_rate=vatRateDetected;x.rows[0].cgv_text=cgv;x.rows[0].contributions=(socialDetected||vatDetected)?detected.contributions:[];
+      x.rows[0].urssaf_rate=socialRate;x.rows[0].vat_rate=vatRateDetected;if(!x.rows[0].cgv_text)x.rows[0].cgv_text=cgv;x.rows[0].contributions=(socialDetected||vatDetected)?detected.contributions:[];
     }
     await saveLegalFields(id,r.auth!.organizationId,b);
-    return x.rows[0];
+    const {logo_key:_logoKey,...activityOut}=x.rows[0];
+    return {...activityOut,has_logo:Boolean(_logoKey)};
   });
 
   app.get('/clients',async r=>{
@@ -1197,7 +1213,8 @@ export async function businessRoutes(app:FastifyInstance){
     // Bloc 5 — les champs de classification e-reporting suivent une sémantique de PRÉSENCE :
     // seuls les champs transmis sont modifiés (une valeur enregistrée n'est jamais remplacée
     // par un vide), comme les mentions électroniques sur les factures.
-    const x=await query('update clients set name=coalesce($1,name),email=$2,phone=$3,address=$4,intervention_address=$5,siret=$6,activity_id=coalesce($7,activity_id),estimated_minutes=coalesce($8,estimated_minutes),buyer_category=case when $9::boolean then $10::varchar(20) else buyer_category end,country_code=case when $11::boolean then $12::varchar(2) else country_code end,vat_number=case when $13::boolean then $14::varchar(32) else vat_number end,updated_at=now() where id=$15 and organization_id=$16 returning id',[b.name?.trim(),b.email||null,b.phone||null,b.address||null,b.interventionAddress||null,(String(b.siret||'').replace(/\D/g,'')||null),requestedActivityId||null,manual,b.buyerCategory!==undefined,buyerCategoryInput(b.buyerCategory),b.countryCode!==undefined,countryCodeInput(b.countryCode),b.vatNumber!==undefined,vatNumberInput(b.vatNumber),id,r.auth!.organizationId]);
+    // Lot 3 — présence : absent = conservé pour email/phone/address/siret aussi.
+    const x=await query('update clients set name=coalesce($1,name),email=case when $17::boolean then $2 else email end,phone=case when $18::boolean then $3 else phone end,address=case when $19::boolean then $4 else address end,intervention_address=case when $20::boolean then $5 else intervention_address end,siret=case when $21::boolean then $6 else siret end,activity_id=coalesce($7,activity_id),estimated_minutes=coalesce($8,estimated_minutes),buyer_category=case when $9::boolean then $10::varchar(20) else buyer_category end,country_code=case when $11::boolean then $12::varchar(2) else country_code end,vat_number=case when $13::boolean then $14::varchar(32) else vat_number end,updated_at=now() where id=$15 and organization_id=$16 returning id',[b.name?.trim(),b.email||null,b.phone||null,b.address||null,b.interventionAddress||null,(String(b.siret||'').replace(/\D/g,'')||null),requestedActivityId||null,manual,b.buyerCategory!==undefined,buyerCategoryInput(b.buyerCategory),b.countryCode!==undefined,countryCodeInput(b.countryCode),b.vatNumber!==undefined,vatNumberInput(b.vatNumber),id,r.auth!.organizationId,b.email!==undefined,b.phone!==undefined,b.address!==undefined,b.interventionAddress!==undefined,b.siret!==undefined]);
     if(!x.rowCount)return reply.code(404).send({error:'NOT_FOUND'});
     if(b.interventionAddress!==undefined){
       const addr=String(b.interventionAddress||'').trim();
@@ -1525,7 +1542,7 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
   app.post('/pricing/calculate',async(r,reply)=>{try{const input=(r.body||{}) as any;const legacy=computePricing(input);const outcome=await pricingWithWorkbookEngine(input,legacy);return outcome.result}catch(e:any){return reply.code(400).send({error:'INVALID_INPUT',message:String(e?.message||e)})}});
 
   app.get('/electronic-invoicing/profile',async r=>{const row=(await query('select * from electronic_invoice_profiles where organization_id=$1',[r.auth!.organizationId])).rows[0]||{};return {platformName:row.platform_name||null,platformIdentifier:row.platform_identifier||null,registrationStatus:row.registration_status||'not_registered',routingIdentifier:row.routing_identifier||null,integrationStatus:'not_integrated',transmissionAvailable:false};});
-  app.patch('/electronic-invoicing/profile',async(r,reply)=>{const b:any=r.body||{};const status=['not_registered','candidate','registered'].includes(b.registrationStatus)?b.registrationStatus:'not_registered';await query(`insert into electronic_invoice_profiles(organization_id,platform_name,platform_identifier,registration_status,routing_identifier,updated_at) values($1,$2,$3,$4,$5,now()) on conflict(organization_id) do update set platform_name=excluded.platform_name,platform_identifier=excluded.platform_identifier,registration_status=excluded.registration_status,routing_identifier=excluded.routing_identifier,updated_at=now()`,[r.auth!.organizationId,b.platformName||null,b.platformIdentifier||null,status,b.routingIdentifier||null]);return {ok:true,status};});
+  app.patch('/electronic-invoicing/profile',async(r,reply)=>{const b:any=r.body||{};const cur=(await query('select platform_name,platform_identifier,registration_status,routing_identifier from electronic_invoice_profiles where organization_id=$1',[r.auth!.organizationId])).rows[0]||{};const status=b.registrationStatus===undefined?(cur.registration_status||'not_registered'):(['not_registered','candidate','registered'].includes(b.registrationStatus)?b.registrationStatus:'not_registered');const keep=(v:any,c:any)=>v===undefined?(c??null):(v||null);await query(`insert into electronic_invoice_profiles(organization_id,platform_name,platform_identifier,registration_status,routing_identifier,updated_at) values($1,$2,$3,$4,$5,now()) on conflict(organization_id) do update set platform_name=excluded.platform_name,platform_identifier=excluded.platform_identifier,registration_status=excluded.registration_status,routing_identifier=excluded.routing_identifier,updated_at=now()`,[r.auth!.organizationId,keep(b.platformName,cur.platform_name),keep(b.platformIdentifier,cur.platform_identifier),status,keep(b.routingIdentifier,cur.routing_identifier)]);return {ok:true,status};});
   app.get('/quotes',async r=>(await query(`select q.*,q.catalog_pricing as "catalogPricing",q.coefficient_unit as "coefficientUnit",q.coefficient_value as "coefficientValue",coalesce((select sum(ir.penalty_amount) from invoice_reminders ir where ir.quote_id=q.id),0)::numeric total_penalty_amount,aurion_invoice_amount_due(q.id) amount_due,coalesce((select sum(cn.total_ttc) from quotes cn where cn.reverses_document_id=q.id and cn.organization_id=q.organization_id and cn.document_type='credit_note' and lower(coalesce(cn.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')),0)::numeric credit_total,coalesce((select sum(rf.amount) from invoice_refunds rf where rf.credit_note_id=q.id and rf.organization_id=q.organization_id),0)::numeric refunded_amount,coalesce((select json_agg(json_build_object('id',cn.id,'number',cn.number,'totalTtc',cn.total_ttc,'status',cn.status,'refundTotal',coalesce((select sum(rf.amount) from invoice_refunds rf where rf.credit_note_id=cn.id),0)) order by cn.created_at) from quotes cn where cn.reverses_document_id=q.id and cn.organization_id=q.organization_id and cn.document_type='credit_note' and lower(coalesce(cn.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')),'[]'::json) credit_notes,coalesce((select json_agg(json_build_object('id',ir.id,'reminderNumber',ir.reminder_number,'penaltyAmount',ir.penalty_amount,'createdAt',ir.sent_at) order by ir.reminder_number) from invoice_reminders ir where ir.quote_id=q.id),'[]'::json) reminders,c.name client_name,c.email client_email,coalesce((select json_agg(json_build_object('id',i.id,'label',i.label,'quantity',i.quantity,'unitCost',i.unit_cost,'unitPrice',i.unit_price,'saleCoefficientPercent',i.sale_coefficient_percent,'photoKey',i.photo_key,'partId',i.part_id,'activityCategory',i.activity_category,'kind',i.kind) order by i.position) from quote_items i where i.quote_id=q.id),'[]'::json) items,coalesce((select json_agg(json_build_object('id',w.id,'scopeType',w.scope_type,'policyName',w.policy_name,'endsAt',w.ends_at,'remainingDays',greatest(0,ceil(extract(epoch from(w.ends_at-now()))/86400.0)::int)) order by w.ends_at) from warranties w where w.quote_id=q.id and w.ends_at>now()),'[]'::json) warranties,exists(select 1 from email_outbox o where o.quote_id=q.id and o.status='pending') email_pending from quotes q left join clients c on c.id=q.client_id where q.organization_id=$1 and ($2::uuid is null or q.activity_id=$2) order by q.created_at desc`,[r.auth!.organizationId,activityId(r)])).rows);
   app.get('/invoices/:id/electronic-data',async(r,reply)=>{const id=String((r.params as any).id),org=r.auth!.organizationId;const q=(await query(`select q.*,c.name client_name,c.email client_email,c.address client_address,o.name company_name,o.siren,o.siret from quotes q left join clients c on c.id=q.client_id join organizations o on o.id=q.organization_id where q.id=$1 and q.organization_id=$2 and q.document_type='invoice'`,[id,org])).rows[0];if(!q)return reply.code(404).send({error:'NOT_FOUND'});const items=(await query('select label,quantity,unit_price from quote_items where quote_id=$1 order by position',[id])).rows;const payload=buildStructuredInvoice(q,items);await query('update quotes set structured_invoice=$1,electronic_status=\'prepared_not_transmitted\' where id=$2 and organization_id=$3',[payload,id,org]);return payload;});
   app.post('/quotes',async(r,reply)=>{
@@ -1561,7 +1578,7 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     if(!aid)return reply.code(400).send({error:'INVALID_INPUT'});
     let prepared:any;
     try{prepared=await prepareQuoteCalculation(org,aid,b)}catch(e:any){return reply.code(400).send({error:'INVALID_INPUT',message:String(e?.message||e)})}
-    const {items,basis,unit,selectedValue,partCoefficient,laborCoefficient,rawPart,shippingCost,mileageKm,mileageInternalRate,mileageClientRate,mileageTotal,mileageMode,laborSellingHt,laborInternalCostHt,contributions,targetTtc,catalogPricing,p}=prepared;
+    const {items,basis,unit,selectedValue,partCoefficient,laborCoefficient,rawPart,shippingCost,mileageKm,mileageInternalRate,mileageClientRate,mileageTotal,mileageMode,laborSellingHt,laborExplicit,laborInternalCostHt,contributions,targetTtc,discountTtc,consumablesCostHt,catalogPricing,p}=prepared;
     const client=b.clientId?await query('select id from clients where id=$1 and organization_id=$2 and (activity_id=$3 or activity_id is null)',[b.clientId,org,aid]):{rowCount:1};
     if(!client.rowCount)return reply.code(400).send({error:'INVALID_INPUT',message:'Client invalide pour ce devis.'});
     // Bloc 11 — création SANS client préexistant : la fiche est créée dans la MÊME transaction
@@ -1612,7 +1629,7 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     };
     // P0 — final_price_ttc porte le TTC EFFECTIF (après remise). Le prix avant remise reste
     // dans l'instantané (listPriceTtc) : plus d'écart 770 / 651 sur le même document.
-    const snapshot={version:2,baseTargetTtc:targetTtc,listPriceTtc:p.listPriceTtc,discountTtc:p.discountTtc,vatRate:b.vatRate,purchaseVatMode,purchaseVatRate:b.purchaseVatRate===''||b.purchaseVatRate===undefined?null:Number(b.purchaseVatRate),coefficient:{basis,unit,value:selectedValue},mileage:{mode:mileageMode,km:mileageKm,internalRate:mileageInternalRate,clientRate:mileageClientRate,total:mileageTotal},result:p};
+    const snapshot={version:2,baseTargetTtc:targetTtc,listPriceTtc:p.listPriceTtc,discountTtc:p.discountTtc,consumablesCostHt,laborExplicit,vatRate:b.vatRate,purchaseVatMode,purchaseVatRate:b.purchaseVatRate===''||b.purchaseVatRate===undefined?null:Number(b.purchaseVatRate),coefficient:{basis,unit,value:selectedValue},mileage:{mode:mileageMode,km:mileageKm,internalRate:mileageInternalRate,clientRate:mileageClientRate,total:mileageTotal},result:p};
     try{
       await withTransaction(async clientDb=>{
         if(withNewClient){
@@ -1629,18 +1646,18 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
           labor_coefficient_percent,mileage_internal_rate,mileage_client_rate,labor_selling_ht,labor_internal_cost_ht,
           purchase_vat_mode,purchase_vat_rate,contribution_snapshot,calculation_snapshot,calculation_version,imei,serial_number,
           einvoice_operation_category,einvoice_vat_on_payment,einvoice_delivery_address,einvoice_buyer_siren,
-          ereporting_exempt,ereporting_exempt_reason,activity_category,category_snapshot
+          ereporting_exempt,ereporting_exempt_reason,activity_category,category_snapshot,base_target_ttc,discount_ttc,consumables_cost_ht,labor_explicit
         ) values(
           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,
           $26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47,$48,$49,$50,$51,$52,
-          $53,$54,$55,$56,$57,$58,$59,$60
+          $53,$54,$55,$56,$57,$58,$59,$60,$61,$62,$63,$64
         )`,[
           id,org,aid,b.clientId,number,documentType,status,String(b.intervention).trim(),summarize(items)||b.product||null,
           rawPart,shippingCost,mileageKm,mileageClientRate,mileageTotal,mileageMode,p.laborHt,p.grossMargin,
           b.vatRate,b.urssafRate,p.totalHt,p.vat,p.totalTtc,p.totalTtc,b.warrantyText||null,cgv,
           unit==='percent'?selectedValue:0,selectedValue,unit,basis,'unpaid',invoiceAddressSource,billingAddress,b.dueAt||null,
           reminderInterval,['fixed','percent'].includes(String(b.latePenaltyMode))?String(b.latePenaltyMode):'none',Math.max(0,Number(b.latePenaltyValue||0)),null,
-          catalogPricing===true,structured,partCoefficient,laborCoefficient,mileageInternalRate,mileageClientRate,laborSellingHt??p.laborSellingHt,laborInternalCostHt,
+          catalogPricing===true,structured,partCoefficient,laborCoefficient,mileageInternalRate,mileageClientRate,laborExplicit?laborSellingHt:null,laborInternalCostHt,
           purchaseVatMode,b.purchaseVatRate===''||b.purchaseVatRate===undefined?null:Number(b.purchaseVatRate),JSON.stringify(contributions),JSON.stringify(snapshot),2,
           (typeof b.imei==='string'?b.imei.trim().slice(0,80):'')||null,(typeof b.serialNumber==='string'?b.serialNumber.trim().slice(0,160):'')||null,
           einvoiceCategoryInput(b.einvoiceOperationCategory),Boolean(b.einvoiceVatOnPayment),
@@ -1649,7 +1666,8 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
           b.ereportingExempt===true,
           ereportingExemptReasonInput(b.ereportingExempt===true,b.ereportingExemptReason),
           b.activityCategory,
-          JSON.stringify(buildCategorySnapshot(aid,items,b.activityCategory))
+          JSON.stringify(buildCategorySnapshot(aid,items,b.activityCategory)),
+          targetTtc,discountTtc,consumablesCostHt,laborExplicit
         ]);
         await saveItems(clientDb,id,org,aid,items,partCoefficient,basis,unit,selectedValue);
         await clientDb.query(`update quotes set intervention_address_id=$1::uuid,intervention_address_snapshot=$2 where id=$3 and organization_id=$4`,[interventionAddressId,interventionAddressSnapshot,id,org]);
@@ -1689,7 +1707,7 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
       if(Array.isArray(b.items))for(const it of b.items)it.activityCategory=normalizeCategoryInput(it.activityCategory);
     }catch(e:any){return reply.code(400).send({error:'INVALID_INPUT',message:String(e?.message||e)})}
 
-    const cur=(await query('select id,activity_id,client_id,intervention_address_id,intervention_address_snapshot,margin_coefficient_percent,coefficient_value,coefficient_unit,coefficient_basis,payment_status,document_type,status,catalog_pricing,sent_at,mileage_mode,mileage_km,mileage_rate,mileage_total,mileage_internal_rate,mileage_client_rate,labor_internal_cost_ht,labor_selling_ht,vat_rate,urssaf_rate,shipping_cost,part_cost,final_price_ttc,total_ttc,warranty_text,due_at,purchase_vat_mode,purchase_vat_rate,contribution_snapshot,activity_category from quotes where id=$1 and organization_id=$2',[id,org])).rows[0];
+    const cur=(await query('select id,activity_id,client_id,intervention,intervention_address_id,intervention_address_snapshot,margin_coefficient_percent,coefficient_value,coefficient_unit,coefficient_basis,payment_status,document_type,status,catalog_pricing,sent_at,mileage_mode,mileage_km,mileage_rate,mileage_total,mileage_internal_rate,mileage_client_rate,labor_internal_cost_ht,labor_selling_ht,labor_explicit,base_target_ttc,discount_ttc,consumables_cost_ht,calculation_snapshot,vat_rate,urssaf_rate,shipping_cost,part_cost,final_price_ttc,total_ttc,warranty_text,due_at,purchase_vat_mode,purchase_vat_rate,contribution_snapshot,activity_category from quotes where id=$1 and organization_id=$2',[id,org])).rows[0];
     if(!cur)return reply.code(404).send({error:'NOT_FOUND'});
     // Un document émis est immuable dès l'émission, même sans règlement. Toute correction
     // financière passe par un avoir afin de préserver le snapshot et l'historique.
@@ -1700,10 +1718,10 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     const currentItems= b.items===undefined
       ?(await query('select label,quantity,unit_cost as "unitCost",unit_price as "unitPrice",part_id as "partId",sale_coefficient_percent as "saleCoefficientPercent",activity_category as "activityCategory",kind from quote_items where quote_id=$1 order by position',[id])).rows
       :undefined;
-    const calculationBody={...cur,...b,activityId:cur.activity_id,clientId:b.clientId??cur.client_id,documentType:cur.document_type,catalogPricing:b.catalogPricing??cur.catalog_pricing,currentItems};
+    const calculationBody={...b,activityId:cur.activity_id,clientId:b.clientId??cur.client_id,documentType:cur.document_type,currentItems};
     let prepared:any;
     try{prepared=await prepareQuoteCalculation(org,cur.activity_id,calculationBody,cur)}catch(e:any){return reply.code(400).send({error:'INVALID_INPUT',message:String(e?.message||e)})}
-    const {items,basis,unit,selectedValue,partCoefficient,laborCoefficient,rawPart,shippingCost,mileageKm,mileageInternalRate,mileageClientRate,mileageTotal,mileageMode,laborSellingHt,laborInternalCostHt,contributions,targetTtc,catalogPricing,p}=prepared;
+    const {items,basis,unit,selectedValue,partCoefficient,laborCoefficient,rawPart,shippingCost,mileageKm,mileageInternalRate,mileageClientRate,mileageTotal,mileageMode,laborSellingHt,laborExplicit,laborInternalCostHt,contributions,targetTtc,discountTtc,consumablesCostHt,catalogPricing,p}=prepared;
     if(!b.allowLoss&&p.belowMinimumPrice)return reply.code(400).send({error:'MARGIN_GUARD',message:'Le prix est inférieur au minimum calculé à partir des coûts directs et du coefficient.',minimumTotalHt:p.minimumSellingHt});
     const clientId=b.clientId!==undefined?(b.clientId?String(b.clientId):null):cur.client_id;
     if(clientId){const c=await query('select id from clients where id=$1 and organization_id=$2 and (activity_id=$3 or activity_id is null)',[clientId,org,cur.activity_id]);if(!c.rowCount)return reply.code(400).send({error:'INVALID_INPUT',message:'Client invalide pour ce document.'});}
@@ -1735,7 +1753,8 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     }
     const reminderInterval=b.reminderIntervalDays===undefined?null:Math.min(365,Math.max(0,Number(b.reminderIntervalDays||0)));
     const latePenaltyMode=b.latePenaltyMode===undefined?null:(['fixed','percent','none'].includes(String(b.latePenaltyMode))?String(b.latePenaltyMode):'none');
-    const snapshot={version:2,listPriceTtc:p.listPriceTtc,discountTtc:p.discountTtc,vatRate:p.totalHt>0?p.vat/p.totalHt*100:Number(b.vatRate??cur.vat_rate??0),purchaseVatMode,purchaseVatRate,coefficient:{basis,unit,value:selectedValue},mileage:{mode:mileageMode,km:mileageKm,internalRate:mileageInternalRate,clientRate:mileageClientRate,total:mileageTotal},result:p};
+    const snapshot={version:2,baseTargetTtc:targetTtc,listPriceTtc:p.listPriceTtc,discountTtc:p.discountTtc,consumablesCostHt,laborExplicit,vatRate:Number(b.vatRate??cur.vat_rate??0),purchaseVatMode,purchaseVatRate,coefficient:{basis,unit,value:selectedValue},mileage:{mode:mileageMode,km:mileageKm,internalRate:mileageInternalRate,clientRate:mileageClientRate,total:mileageTotal},result:p};
+    const structured={profile:'factur-x',identifier:null,status:'prepared',seller:{organizationId:org},buyer:{clientId},totals:{ht:p.totalHt,tva:p.vat,ttc:p.totalTtc,baseTtc:targetTtc,listTtc:p.listPriceTtc,discountTtc:p.discountTtc,mileage:{mode:mileageMode,km:mileageKm,internalRate:mileageInternalRate,clientRate:mileageClientRate,total:mileageTotal}},calculationVersion:2};
     let updated:any;
     try{
       updated=await withTransaction(async clientDb=>{
@@ -1762,14 +1781,15 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
            ereporting_exempt_reason=case when $53::boolean then $54::varchar(200) else ereporting_exempt_reason end,
            activity_category=case when $57::boolean then $58::varchar(30) else activity_category end,
            category_snapshot=case when $59::boolean then $60::jsonb else category_snapshot end,
+           base_target_ttc=$61,discount_ttc=$62,consumables_cost_ht=$63,labor_explicit=$64,structured_invoice=$65::jsonb,
            updated_at=now()
           where id=$55::uuid and organization_id=$56::uuid returning *`,[
           b.intervention!==undefined?(String(b.intervention).trim()||null):null,
           summarize(items)||b.product||null,rawPart,shippingCost,mileageKm,mileageClientRate,mileageTotal,mileageMode,p.grossMargin,
-          Number(b.vatRate??cur.vat_rate??0),Number(b.urssafRate??cur.urssaf_rate??0),p.totalHt,p.vat,p.totalTtc,p.totalTtc,b.warrantyText||null,
+          Number(b.vatRate??cur.vat_rate??0),Number(b.urssafRate??cur.urssaf_rate??0),p.totalHt,p.vat,p.totalTtc,p.totalTtc,b.warrantyText===undefined?cur.warranty_text:(b.warrantyText||null),
           unit==='percent'?selectedValue:0,selectedValue,unit,basis,invoiceAddressSource,billingAddress,b.dueAt??cur.due_at??null,reminderInterval,latePenaltyMode,
-          b.latePenaltyValue===undefined?null:Number(b.latePenaltyValue||0),clientId,b.catalogPricing===undefined?null:Boolean(catalogPricing),partCoefficient,laborCoefficient,
-          mileageInternalRate,mileageClientRate,laborSellingHt??p.laborSellingHt,laborInternalCostHt,purchaseVatMode,purchaseVatRate,JSON.stringify(contributions),JSON.stringify(snapshot),
+          b.latePenaltyValue===undefined?null:Number(b.latePenaltyValue||0),clientId,Boolean(catalogPricing),partCoefficient,laborCoefficient,
+          mileageInternalRate,mileageClientRate,laborExplicit?laborSellingHt:null,laborInternalCostHt,purchaseVatMode,purchaseVatRate,JSON.stringify(contributions),JSON.stringify(snapshot),
           b.imei!==undefined,b.imei===undefined?null:(String(b.imei??'').trim().slice(0,80)||null),
           b.serialNumber!==undefined,b.serialNumber===undefined?null:(String(b.serialNumber??'').trim().slice(0,160)||null),
           b.einvoiceOperationCategory!==undefined,einvoiceCategoryInput(b.einvoiceOperationCategory),
@@ -1779,7 +1799,8 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
           b.ereportingExempt!==undefined,b.ereportingExempt===true,
           b.ereportingExempt!==undefined,ereportingExemptReasonInput(b.ereportingExempt===true,b.ereportingExemptReason),id,org,
           b.activityCategory!==undefined,b.activityCategory,
-          b.activityCategory!==undefined||b.items!==undefined,JSON.stringify(buildCategorySnapshot(cur.activity_id,items,b.activityCategory!==undefined?b.activityCategory:cur.activity_category||null))
+          b.activityCategory!==undefined||b.items!==undefined,JSON.stringify(buildCategorySnapshot(cur.activity_id,items,b.activityCategory!==undefined?b.activityCategory:cur.activity_category||null)),
+          targetTtc,discountTtc,consumablesCostHt,laborExplicit,JSON.stringify(structured)
         ]);
         if(!result.rowCount)throw new AurionError('NOT_FOUND','Document introuvable.');
         await saveItems(clientDb,id,org,cur.activity_id,items,partCoefficient,basis,unit,selectedValue);
@@ -2680,7 +2701,7 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     const aid=await ensureActivity(r,activityId(r));
     const year=Number((r.query as any)?.year)||new Date().getFullYear();const org=r.auth!.organizationId;
     const months=await monthlyAccounting(org,aid!,year);
-    const totals=months.reduce((t,m)=>({revenue_ht:t.revenue_ht+m.revenueHt,vat:t.vat+m.vat,purchases:t.purchases+m.purchases,purchase_vat:t.purchase_vat+(m.purchaseVat||0),social:t.social+m.social,mileage_total:t.mileage_total+Number(m.mileage||0)}),{revenue_ht:0,vat:0,purchases:0,purchase_vat:0,social:0,mileage_total:0});
+    const totals=months.reduce((t,m)=>({revenue_ht:t.revenue_ht+m.revenueHt,collected_ttc:t.collected_ttc+(m.collectedTtc||0),vat:t.vat+m.vat,purchases:t.purchases+m.purchases,purchase_vat:t.purchase_vat+(m.purchaseVat||0),purchase_vat_definitive:t.purchase_vat_definitive+(m.purchaseVatDefinitive||0),social:t.social+m.social,mileage_total:t.mileage_total+Number(m.mileage||0)}),{revenue_ht:0,collected_ttc:0,vat:0,purchases:0,purchase_vat:0,purchase_vat_definitive:0,social:0,mileage_total:0});
     // 15.4.61 — « Factures encaissées » croise les mêmes sources que le moteur comptable :
     // paiements détaillés ∪ factures payées sans ligne de paiement (saisie directe, import
     // Excel) — sinon l'encart restait à 0 pour une activité dont les factures sont marquées
@@ -2696,7 +2717,8 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     const byCategory=await categoryAccounting(org,aid!,year);
     // Bloc 9 — options fiscales déclarées (impôt dû : versement libératoire, jamais une cotisation).
     const fiscalOptions=await orgFiscalOptions(org);
-    return{year,months:months.map(m=>({month:m.month,revenue:m.revenueHt,purchases:m.purchases,social:m.social,mileage:m.mileage,vat:m.vat,purchaseVat:m.purchaseVat,expenseReports:Number(m.expenseReports||0),invoiceCount:m.invoiceCount})),invoices,expenseReportsHt,byCategory,fiscalOptions};
+    const warnings=[...new Set([...months.flatMap(m=>m.warnings||[]),...(byCategory.warnings||[])])];
+    return{year,months:months.map(m=>({month:m.month,revenueHt:m.revenueHt,revenue:m.revenueHt,collectedTtc:m.collectedTtc||0,purchases:m.purchases,social:m.social,mileage:m.mileage,vat:m.vat,purchaseVat:m.purchaseVat,purchaseVatDefinitive:m.purchaseVatDefinitive||0,expenseReports:Number(m.expenseReports||0),invoiceCount:m.invoiceCount,warnings:m.warnings||[]})),invoices,expenseReportsHt,byCategory,fiscalOptions,warnings};
   });
   app.get('/forecast/assumptions',async r=>{
     const org=r.auth!.organizationId,aid=await ensureActivity(r,activityId(r));
@@ -2724,36 +2746,59 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
   });
   app.get('/treasury/summary',async r=>{
     const org=r.auth!.organizationId,aid=await ensureActivity(r,activityId(r));
-    if(!aid)return {forecastEntries:0,forecastOutputs:0,forecastNet:0,expenses:0,rows:[]};
-    const rows=(await query(`select q.id,q.number,q.document_type,q.status,q.created_at,q.total_ttc,q.amount_paid,q.part_cost,q.shipping_cost,q.mileage_km,q.mileage_total,q.mileage_mode,q.mileage_internal_rate,q.labor_internal_cost_ht,q.urssaf_rate,q.contribution_snapshot,q.vat_rate,q.purchase_vat_mode,q.purchase_vat_rate,q.coefficient_basis,q.coefficient_unit,q.coefficient_value,q.part_coefficient_percent,coalesce((select sum(i.quantity) from quote_items i where i.quote_id=q.id),1)::numeric part_quantity,coalesce((select sum(ir.penalty_amount) from invoice_reminders ir where ir.quote_id=q.id),0)::numeric total_penalty_amount from quotes q where q.organization_id=$1 and q.activity_id=$2 and ((q.document_type='quote' and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','rejected','refused','expired','void','deleted')) or (q.document_type='invoice' and q.payment_status<>'paid' and lower(coalesce(q.status,'')) not in ('canceled','cancelled','void','deleted'))) order by q.created_at desc`,[org,aid])).rows;
+    if(!aid)return {forecastEntries:0,forecastOutputs:0,forecastNet:0,expenses:0,rows:[],collectedTtc:0,collectedMonthTtc:0,warnings:[]};
+    const rows=(await query(`select q.id,q.number,q.document_type,q.status,q.created_at,q.total_ttc,q.amount_paid,q.part_cost,q.shipping_cost,q.mileage_km,q.mileage_total,q.mileage_mode,q.mileage_internal_rate,q.labor_internal_cost_ht,q.urssaf_rate,q.contribution_snapshot,q.vat_rate,q.purchase_vat_mode,q.purchase_vat_rate,q.coefficient_basis,q.coefficient_unit,q.coefficient_value,q.part_coefficient_percent,coalesce((select sum(i.quantity) from quote_items i where i.quote_id=q.id),1)::numeric part_quantity,coalesce((select sum(ir.penalty_amount) from invoice_reminders ir where ir.quote_id=q.id),0)::numeric total_penalty_amount,
+      -- Encaissé par document, source unique : paiements détaillés, sinon amount_paid.
+      (case when exists(select 1 from invoice_payments p where p.quote_id=q.id)
+            then coalesce((select sum(p.amount) from invoice_payments p where p.quote_id=q.id),0)
+            else coalesce(q.amount_paid,0) end)::numeric collected_amount
+      from quotes q where q.organization_id=$1 and q.activity_id=$2 and ((q.document_type='quote' and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','rejected','refused','expired','void','deleted')) or (q.document_type='invoice' and q.payment_status<>'paid' and lower(coalesce(q.status,'')) not in ('canceled','cancelled','void','deleted'))) order by q.created_at desc`,[org,aid])).rows;
     const cashForecast=await documentForecastEntries(org,aid);
+    // Encaissements réels (source unique) : la trésorerie ne les ignorait plus.
+    const collected=(await query(`with ${collectedPaymentsCte({org:'$1',activity:'$2'})}
+      select coalesce(sum(amount),0)::numeric total,
+             coalesce(sum(amount) filter (where date_trunc('month',paid_at)=date_trunc('month',now())),0)::numeric month_total,
+             coalesce(sum(amount) filter (where extract(year from paid_at)=extract(year from now())),0)::numeric year_total
+      from collected_payments`,[org,aid])).rows[0]||{};
+    const collectedTtc=Math.round(Number(collected.total||0)*100)/100;
+    const collectedMonthTtc=Math.round(Number(collected.month_total||0)*100)/100;
+    const collectedYearTtc=Math.round(Number(collected.year_total||0)*100)/100;
     const savTotal=cashForecast.savTtc;
-    const forecastIn=cashForecast.quotesTtc;
-    const forecastOut=rows.reduce((n,x)=>{
-      const mileageCost=x.mileage_mode==='margin'
-        ?(Number(x.mileage_internal_rate||0)>0
-          ?Number(x.mileage_km||0)*Number(x.mileage_internal_rate||0)
-          :Number(x.mileage_total||0))
-        :0;
-      const p=Number(x.part_cost||0)+Number(x.shipping_cost||0)+Number(x.labor_internal_cost_ht||0)+mileageCost;
-      const purchaseVatRate=x.purchase_vat_mode==='exempt'?0:(x.purchase_vat_rate!=null?Number(x.purchase_vat_rate):Number(x.vat_rate||0));const vat=(Number(x.part_cost||0)+Number(x.shipping_cost||0))*purchaseVatRate/100;const caHt=Number(x.total_ttc||0)/(1+Number(x.vat_rate||0)/100);const rates=Array.isArray(x.contribution_snapshot)?x.contribution_snapshot.filter((c:any)=>String(c?.basis||'ca_ht')==='ca_ht').reduce((t:any,c:any)=>t+Number(c?.rate||0),0):Number(x.urssaf_rate||0);const social=caHt*rates/100;return n+p+vat+social},0);
-    const forecastExpenses=rows.reduce((n,x)=>{const mileageCost=x.mileage_mode==='margin'?(Number(x.mileage_internal_rate||0)>0?Number(x.mileage_km||0)*Number(x.mileage_internal_rate||0):Number(x.mileage_total||0)):0;return n+Number(x.part_cost||0)+Number(x.shipping_cost||0)+Number(x.labor_internal_cost_ht||0)+mileageCost},0);
-    // Notes de frais (15.4.0) : celles qui restent à rembourser sont des sorties de trésorerie prévues.
+    const warnings:string[]=[];
+    const directCost=(x:any)=>Number(x.part_cost||0)+Number(x.shipping_cost||0)+Number(x.labor_internal_cost_ht||0)+internalMileageCost(x);
+    const forecastOut=rows.reduce((n:any,x:any)=>{
+      const p=directCost(x);
+      const vat=purchaseVatTreatment({vatRate:x.vat_rate,purchaseVatMode:x.purchase_vat_mode,purchaseVatRate:x.purchase_vat_rate,partCost:x.part_cost,shippingCost:x.shipping_cost});
+      if(vat.warning&&!warnings.includes(vat.warning))warnings.push(vat.warning);
+      // Sortie TVA d'achat = décaissement (définitive en franchise, déductible sinon mais payée).
+      const caHt=Number(x.total_ttc||0)/(1+Number(x.vat_rate||0)/100);
+      const rates=Array.isArray(x.contribution_snapshot)&&x.contribution_snapshot.length?x.contribution_snapshot.filter((c:any)=>String(c?.basis||'ca_ht')==='ca_ht').reduce((t:any,c:any)=>t+Number(c?.rate||0),0):Number(x.urssaf_rate||0);
+      if(caHt>0&&!(rates>0)){const w=socialZeroWarning(caHt,0);if(w&&!warnings.includes(w))warnings.push(w);}
+      return n+p+vat.definitive+vat.deductible+caHt*rates/100},0);
+    const forecastExpenses=rows.reduce((n:any,x:any)=>n+directCost(x),0);
     const er=(await query(`select count(*)::int n,coalesce(sum(amount_ttc),0)::numeric total,coalesce(sum(amount_ttc) filter (where status='to_reimburse'),0)::numeric to_reimburse from expense_reports where organization_id=$1 and activity_id=$2`,[org,aid])).rows[0]||{};
     const expenseToReimburse=Number(er.to_reimburse||0);
-    // Bloc 4 — séparation honnête des catégories de flux :
-    // POTENTIEL (devis ouverts, non signés) ≠ ENGAGÉ (créances restantes sur factures non
-    // soldées : total TTC + majorations − paiements déjà reçus) ≠ SORTIES (coûts des documents
-    // ouverts + notes de frais à rembourser). Une facture partiellement payée n'entre que pour
-    // son RESTE DÛ ; une facture réglée n'est jamais un encaissement futur ; un devis converti
-    // n'est compté ni comme devis ni doublement (les lignes excluent les devis annulés et les
-    // factures payées). Les montants affichés sont TTC (bases homogènes, explicites en UI).
-    // 15.4.66 — POTENTIEL = devis NON signés uniquement : un devis signé (accepté par le client)
-    // quitte le potentiel et entre dans les entrées prévisionnelles (documentForecastEntries).
     const potentialIn=rows.filter((x:any)=>x.document_type==='quote'&&String(x.status||'').toLowerCase()!=='accepted').reduce((n:any,x:any)=>n+Number(x.total_ttc||0),0);
     const signedIn=cashForecast.quotesTtc;
-    const committedIn=Number((await query(`select coalesce(sum(aurion_invoice_amount_due(id)),0)::numeric total from quotes where organization_id=$1 and activity_id=$2 and document_type='invoice' and lower(coalesce(status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')`,[org,aid])).rows[0]?.total||0);
-    return {forecastEntries:cashForecast.entries,forecastOutputs:forecastOut+expenseToReimburse,forecastNet:cashForecast.entries-forecastOut-expenseToReimburse,expenses:forecastExpenses+expenseToReimburse,savDeduction:savTotal,expenseReports:{count:Number(er.n||0),total:Number(er.total||0),toReimburse:expenseToReimburse},
+    // Reste dû engagé, fusion lot1/main + lot2 : formule de aurion_invoice_amount_due
+    // (total TTC + majorations − avoirs émis, plancher 0 par facture) mais encaissé en
+    // source unique lot2 (paiements détaillés, sinon amount_paid) au lieu du seul
+    // amount_paid — jamais de double compte, avoirs toujours déduits.
+    const committedIn=Number((await query(`select coalesce(sum(greatest(0::numeric,coalesce(q.total_ttc,0)
+      +coalesce((select sum(ir.penalty_amount) from invoice_reminders ir where ir.quote_id=q.id and ir.organization_id=q.organization_id),0)
+      -(case when exists(select 1 from invoice_payments p where p.quote_id=q.id)
+             then coalesce((select sum(p.amount) from invoice_payments p where p.quote_id=q.id),0)
+             else coalesce(q.amount_paid,0) end)
+      -coalesce((select sum(cn.total_ttc) from quotes cn where cn.organization_id=q.organization_id
+        and cn.reverses_document_id=q.id and cn.document_type='credit_note'
+        and lower(coalesce(cn.status,'')) not in ('draft','brouillon','canceled','cancelled','annulé','annule','void','deleted')),0))),0)::numeric total
+      from quotes q where q.organization_id=$1 and q.activity_id=$2 and q.document_type='invoice' and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')`,[org,aid])).rows[0]?.total||0);
+    const forecastOutputs=forecastOut+expenseToReimburse;
+    // Net prévisionnel = entrées signées + créances restantes − sorties (avant, les
+    // créances et les encaissements étaient hors du net).
+    const forecastNet=Math.round((cashForecast.entries+committedIn-forecastOutputs)*100)/100;
+    return {forecastEntries:cashForecast.entries,forecastOutputs,forecastNet,expenses:forecastExpenses+expenseToReimburse,savDeduction:savTotal,expenseReports:{count:Number(er.n||0),total:Number(er.total||0),toReimburse:expenseToReimburse},
+      collectedTtc,collectedMonthTtc,collectedYearTtc,warnings,
       potentialIn,signedIn:cashForecast.quotesTtc,committedIn,committedOut:expenseToReimburse,savTotal,
       outputsBreakdown:{directCosts:forecastOut,expenseReports:expenseToReimburse},
       committedNet:Math.round((committedIn-forecastOut-expenseToReimburse)*100)/100,

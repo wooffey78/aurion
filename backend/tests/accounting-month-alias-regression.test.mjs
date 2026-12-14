@@ -16,8 +16,12 @@ test('monthlyAccounting keeps the year filter parameterized and the output row c
   assert.match(source, /date_trunc\('year',paid_at\)=make_date\(\$3,1,1\)/);
   assert.match(source, /date_trunc\('year',entry_date\)=make_date\(\$3,1,1\)/);
   assert.match(source, /interface MonthRow \{ month:string; revenueHt:number/);
+  // Mois texte YYYY-MM-DD lu tel quel (pas de reconversion Date/UTC qui décale le mois),
+  // et mois null guardé avant lecture (lot 2).
+  assert.match(source, /if\(!r\.month\)continue/);
   assert.match(source, /String\(r\.month\)\.slice\(0,10\)/);
   assert.doesNotMatch(source, /r\.month\.toISOString\(\)/);
+  assert.doesNotMatch(source, /new Date\(r\.month\)\.toISOString\(\)/);
 });
 
 test('PostgreSQL parses the quoted month alias in the integration environment', {

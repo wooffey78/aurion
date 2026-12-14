@@ -4,10 +4,32 @@ on:
     branches: [main, 'integration/**']
   pull_request:
     branches: [main, 'integration/**']
+  workflow_dispatch:
+concurrency:
+  group: aurion-ci-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
+  # Porte rapide (quelques minutes, sans PostgreSQL) : build, types, front,
+  # contrats P0 logo/activité + mobile, calculs métier. Le job complet
+  # ci-dessous ne démarre que si cette porte est verte.
+  fast:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install backend dependencies
+        run: npm ci --prefix backend --include=dev --no-audit --no-fund
+      - name: Build, typecheck, frontend, P0 contracts, business tests
+        run: npm run build && npm run typecheck && npm run test:frontend && npm run test:p0 && npm run test:business
   quality:
+    needs: fast
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:

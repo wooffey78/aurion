@@ -87,7 +87,7 @@ test('calculs : la main-d’œuvre facturée est intégrée au TTC client et au 
   assert.match(quote, /const labourTtc=\(\)=>/);
   assert.match(quote, /target\+next-lastLabourTtc/);
   assert.match(quote, /dont main-d’œuvre facturée \(TTC\)/);
-  assert.match(quote, /labor_selling_ht:r2\(num\('#laborSellingHt'\)\)/);
+  assert.match(quote, /labor_selling_ht:\$\('#laborSellingHt'\)\.value===''\?null:r2\(num\('#laborSellingHt'\)\)/);
 });
 
 test('administration : les données sont présentées en diagrammes au choix de l’utilisateur', () => {

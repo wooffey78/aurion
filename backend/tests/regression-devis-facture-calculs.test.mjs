@@ -22,7 +22,7 @@ test('facture directe : le choix facture reste prioritaire au brouillon devis',(
 test('pièces : coût interne uniquement, jamais ajouté au prix client',()=>{
   assert.ok(route.includes('const unitPrice=item.unitPrice!==null&&item.unitPrice!==undefined'));
   assert.match(route,/const euroCoefficient=coefficientBasis==='purchase'&&coefficientUnit==='euro'/);
-  assert.ok(route.includes('const total=Number(service?.default_price||0)'));
+  assert.ok(route.includes('const totalCents=toCents(service?.default_price||0)'));
   const r=pricing({partCost:100,shippingCost:0,mileageKm:0,vatRate:20,targetTtc:240,driver:'ttc',coefficientValue:20,coefficientUnit:'percent',coefficientBasis:'purchase'});
   assert.equal(r.totalTtc,240);
   assert.equal(r.purchaseHt,100);
@@ -50,7 +50,7 @@ test('coefficient : le coût fournisseur reste réel, le coefficient entre dans 
 });
 
 test('prestation catalogue : son prix TTC est fixe et englobe les éléments de calcul',()=>{
-  assert.match(route,/const total=Number\(service\?\.default_price\|\|0\)/);
+  assert.match(route,/const totalCents=toCents\(service\?\.default_price\|\|0\)/);
   // 15.4.67 — la base catalogue est conservée ; le champ affiche base + prestations cumulées.
   assert.match(quote,/baseTtcMain=service;/);
   assert.doesNotMatch(route,/total\+=qty\*unitHt/);
@@ -59,8 +59,11 @@ test('prestation catalogue : son prix TTC est fixe et englobe les éléments de 
 test('kilométrage client : le montant est ajouté au prix client TTC',()=>{
   const r=pricing({partCost:50,mileageKm:100,mileageRate:.5,vatRate:20,targetTtc:120,driver:'ttc',mileageMode:'client_price'});
   assert.equal(r.totalTtc,180);
-  const fixed=pricing({partCost:50,mileageKm:100,mileageRate:.5,vatRate:20,targetTtc:120,driver:'ttc',mileageMode:'client_price',targetIncludesMileage:true});
+  // Lot 1 : targetIncludesMileage est honoré — targetTtc est alors le TOTAL client
+  // (120 base + 60 km TTC) ; sans le drapeau, targetTtc reste la base hors km.
+  const fixed=pricing({partCost:50,mileageKm:100,mileageRate:.5,vatRate:20,targetTtc:180,driver:'ttc',mileageMode:'client_price',targetIncludesMileage:true});
   assert.equal(fixed.totalTtc,180);
+  assert.equal(fixed.baseTtc,120);
 });
 
 test('contrat exact — 200 € TTC + 50 € de frais kilométriques = 250 € TTC, marge de base inchangée',()=>{

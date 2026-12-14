@@ -92,7 +92,7 @@ export async function signatureForEmail(orgId: string, activityId?: string | nul
   let html = markup ? `<div style="font-family:Arial,sans-serif;font-size:13px;line-height:1.45;color:#333"><br><br>Cordialement,<br>${markup}</div>` : '';
   const inlineAttachments: Array<{filename:string;content:Buffer;contentType:string;cid:string}> = [];
   if (html) {
-    const logoKey = (await query('select logo_key from organizations where id=$1',[orgId])).rows[0]?.logo_key;
+    const logoKey = (await query('select coalesce((select a.logo_key from activities a where a.id=$2::uuid and a.organization_id=o.id),o.logo_key) logo_key from organizations o where o.id=$1',[orgId,activityId||null])).rows[0]?.logo_key;
     if (logoKey) {
       try {
         const ext = path.extname(String(logoKey)).toLowerCase();

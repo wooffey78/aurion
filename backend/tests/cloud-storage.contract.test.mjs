@@ -56,7 +56,7 @@ test('notes de frais : ajout, consultation, téléchargement, suppression, trans
   const ui = read('../../assets/js/pages/dash/expenses.js'), r = read('../src/routes/expense-reports.ts'), b = read('../src/routes/business.ts');
   for (const x of ['#expense-add', 'data-exp-view', 'data-exp-download', 'data-exp-delete', 'data-exp-cloud']) assert.ok(ui.includes(x), x);
   for (const x of ["app.get('/expense-reports'", "app.post('/expense-reports'", "app.patch('/expense-reports/:id'", "app.delete('/expense-reports/:id'"]) assert.ok(r.includes(x), x);
-  assert.match(b, /forecastOutputs:forecastOut\+expenseToReimburse/);
+  assert.match(b, /const forecastOutputs=forecastOut\+expenseToReimburse;/); assert.match(b, /forecastEntries:cashForecast\.entries,forecastOutputs,forecastNet/);
 });
 
 test('rétractation : absente de la barre latérale, présente dans Mon compte, logique unique', () => {

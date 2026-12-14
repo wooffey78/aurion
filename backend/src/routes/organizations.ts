@@ -15,7 +15,7 @@ export async function organizationRoutes(app: FastifyInstance) {
   app.addHook("preHandler", app.requireAuth);
 
   app.get("/organization", async (request, reply) => {
-    await syncPrimaryActivityFromOrganization(request.auth!.organizationId);
+    // Lot 3 — GET sans écriture : la synchronisation d'activité se fait au PATCH.
     const r = await query(
       `select id,name,activity,custom_activity,siren,siret,legal_form,address,postal_code,city,website,configuration_data,configuration_incomplete,vl_option,vl_verified,to_char(vl_effective_from,'YYYY-MM-DD') as vl_effective_from,urssaf_periodicity,to_char(urssaf_periodicity_effective_from,'YYYY-MM-DD') as urssaf_periodicity_effective_from,urssaf_periodicity_changed_at,identity_source,identity_checked_at,(logo_key is not null) as has_logo,created_at,updated_at
        from organizations where id=$1`,
@@ -52,9 +52,23 @@ export async function organizationRoutes(app: FastifyInstance) {
     // Les changements sont horodatés dans fiscal_options_history (reconstitution historique,
     // mise à jour en cours d'année) ; aucune détection automatique au SIRET.
     const before = (await query(
-      `select vl_option,vl_verified,to_char(vl_effective_from,'YYYY-MM-DD') as vl_effective_from,urssaf_periodicity,to_char(urssaf_periodicity_effective_from,'YYYY-MM-DD') as urssaf_periodicity_effective_from,name,siren,siret,legal_form,address from organizations where id=$1`,
+      `select vl_option,vl_verified,to_char(vl_effective_from,'YYYY-MM-DD') as vl_effective_from,urssaf_periodicity,to_char(urssaf_periodicity_effective_from,'YYYY-MM-DD') as urssaf_periodicity_effective_from,name,activity,custom_activity,siren,siret,legal_form,address,postal_code,city,website from organizations where id=$1`,
       [request.auth!.organizationId],
     )).rows[0];
+    if (!before) return reply.code(404).send({ error: "NOT_FOUND" });
+    // Lot 3 — PATCH non destructif : absent = conservé ; chaîne vide explicite = effacement
+    // des seuls champs facultatifs. name/activity vides sont refusés par le schéma.
+    const keep = (value: unknown, current: unknown) => value === undefined ? (current ?? "") : value;
+    (d as any).name = keep(d.name, before.name);
+    (d as any).activity = keep(d.activity, before.activity);
+    (d as any).customActivity = keep((d as any).customActivity, before.custom_activity);
+    (d as any).siren = keep(d.siren, before.siren);
+    (d as any).siret = keep(d.siret, before.siret);
+    (d as any).legalForm = keep((d as any).legalForm, before.legal_form);
+    (d as any).address = keep((d as any).address, before.address);
+    (d as any).postalCode = keep((d as any).postalCode, before.postal_code);
+    (d as any).city = keep((d as any).city, before.city);
+    (d as any).website = keep((d as any).website, before.website);
     const vlOption = (d as any).vlOption !== undefined ? (d as any).vlOption : (before?.vl_option || 'inconnu');
     const vlVerified = (d as any).vlVerified !== undefined ? Boolean((d as any).vlVerified) : Boolean(before?.vl_verified);
     const vlEffectiveFrom = (d as any).vlEffectiveFrom !== undefined ? ((d as any).vlEffectiveFrom || null) : (before?.vl_effective_from || null);
@@ -137,8 +151,9 @@ export async function organizationRoutes(app: FastifyInstance) {
         );
       }
     }
-    await syncPrimaryActivityFromOrganization(request.auth!.organizationId, { forceIdentity: true });
-    await applyConfigurationQuestionnaire(request.auth!.organizationId, (d as any).configurationData);
+    const identitySupplied = ['name','activity','customActivity','legalForm','siren','siret','address','postalCode','city'].some(k => (parsed.data as any)[k] !== undefined);
+    if (identitySupplied) await syncPrimaryActivityFromOrganization(request.auth!.organizationId, { forceIdentity: true });
+    if ((d as any).configurationData !== undefined) await applyConfigurationQuestionnaire(request.auth!.organizationId, (d as any).configurationData);
     const fresh = await query(
       `select id,name,activity,custom_activity,siren,siret,legal_form,address,postal_code,city,website,configuration_data,configuration_incomplete,vl_option,vl_verified,to_char(vl_effective_from,'YYYY-MM-DD') as vl_effective_from,urssaf_periodicity,to_char(urssaf_periodicity_effective_from,'YYYY-MM-DD') as urssaf_periodicity_effective_from,urssaf_periodicity_changed_at,identity_source,identity_checked_at,(logo_key is not null) as has_logo,created_at,updated_at
        from organizations where id=$1`,
@@ -210,6 +225,52 @@ export async function organizationRoutes(app: FastifyInstance) {
     if (old) { try { await deletePrivateObject(String(old)); } catch { /* ancien fichier déjà absent */ } }
     return { ok: true, hasLogo: true, mime: type.mime, size: bytes.length };
   });
+  // Logo PAR ACTIVITÉ (133) : même contrat que le logo d'organisation
+  // (PNG/JPEG, 2 Mo, signature binaire vérifiée, WebP/SVG refusés), mais
+  // cloisonné par organisation ET par activité. Sans logo d'activité,
+  // les documents retombent sur le logo de l'organisation (repli).
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const ownedActivity = async (request: any, reply: any) => {
+    const id = String(request.params?.id || "");
+    if (!UUID_RE.test(id)) { reply.code(400).send({ error: "INVALID_INPUT" }); return null; }
+    const row = (await query("select id,name,logo_key from activities where id=$1 and organization_id=$2", [id, request.auth!.organizationId])).rows[0];
+    if (!row) { reply.code(404).send({ error: "NOT_FOUND" }); return null; }
+    return row;
+  };
+  app.get("/activities/:id/logo", async (request, reply) => {
+    const activity = await ownedActivity(request, reply); if (!activity) return;
+    if (!activity.logo_key) return reply.code(404).send({ error: "NO_ACTIVITY_LOGO", message: "Aucun logo propre à cette activité : le logo de l’entreprise est utilisé." });
+    try {
+      const bytes = await readPrivateObject(String(activity.logo_key));
+      const type = logoImageType(bytes);
+      if (!type) return reply.code(404).send({ error: "NOT_FOUND" });
+      return reply.header("Content-Type", type.mime).header("Cache-Control", "private, no-store").header("X-Content-Type-Options", "nosniff").send(bytes);
+    } catch { return reply.code(404).send({ error: "NOT_FOUND", message: "Logo introuvable." }); }
+  });
+  app.post("/activities/:id/logo", { config: { rateLimit: { max: 20, timeWindow: "10 minutes" } } }, async (request, reply) => {
+    const activity = await ownedActivity(request, reply); if (!activity) return;
+    let part: any;
+    try { part = await (request as any).file({ limits: { fileSize: LOGO_MAX_BYTES, files: 1 } }); } catch { return reply.code(400).send({ error: "INVALID_IMAGE", message: "Choisissez une image PNG ou JPEG de 2 Mo au maximum." }); }
+    if (!part) return reply.code(400).send({ error: "INVALID_IMAGE", message: "Aucun fichier reçu." });
+    const bytes: Buffer = await part.toBuffer().catch(() => Buffer.alloc(0));
+    if (part.file?.truncated || bytes.length > LOGO_MAX_BYTES) return reply.code(413).send({ error: "FILE_TOO_LARGE", message: "Le logo dépasse 2 Mo." });
+    const type = logoImageType(bytes);
+    if (!type || type.mime === "image/webp") return reply.code(400).send({ error: "INVALID_IMAGE", message: "Format refusé : le logo doit être un PNG ou un JPEG — le WebP ne peut pas être affiché sur les documents PDF, DOCX et ODT (le SVG n’est pas accepté)." });
+    const org = request.auth!.organizationId;
+    const key = `private/${org}/activity-${activity.id}-logo-${randomUUID()}${type.ext}`;
+    await writePrivateObject(key, bytes, type.mime);
+    const updated = await query("update activities set logo_key=$1,updated_at=now() where id=$2 and organization_id=$3 returning id", [key, activity.id, org]);
+    if (!updated.rowCount) { try { await deletePrivateObject(key); } catch { /* déjà absent */ } return reply.code(404).send({ error: "NOT_FOUND" }); }
+    if (activity.logo_key && activity.logo_key !== key) { try { await deletePrivateObject(String(activity.logo_key)); } catch { /* ancien fichier déjà absent */ } }
+    return { ok: true, activityId: activity.id, hasLogo: true, mime: type.mime, size: bytes.length };
+  });
+  app.delete("/activities/:id/logo", async (request, reply) => {
+    const activity = await ownedActivity(request, reply); if (!activity) return;
+    await query("update activities set logo_key=null,updated_at=now() where id=$1 and organization_id=$2", [activity.id, request.auth!.organizationId]);
+    if (activity.logo_key) { try { await deletePrivateObject(String(activity.logo_key)); } catch { /* déjà absent */ } }
+    return { ok: true, activityId: activity.id, hasLogo: false };
+  });
+
   app.delete("/organization/logo", async request => {
     const org = request.auth!.organizationId;
     const old = (await query("update organizations o set logo_key=null,updated_at=now() from (select logo_key from organizations where id=$1) prev where o.id=$1 returning prev.logo_key", [org])).rows[0]?.logo_key;

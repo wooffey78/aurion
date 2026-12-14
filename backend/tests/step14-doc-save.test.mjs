@@ -40,7 +40,7 @@ test('étape 6 : insertion SQL devis/facture aligne colonnes et paramètres (60 
   // ereporting_exempt_reason — instantané du document historique) = 58 colonnes et 58
   // paramètres alignés. Contrat structurel suivi, sans affaiblissement.
   // Bloc 8 : + activité_category (document) et category_snapshot (instantané du référentiel) = 60.
-  assert.equal(columns[1].split(',').length,60);
+  assert.equal(columns[1].split(',').length,64);
   const params=route.slice(route.indexOf('values(',start),end).match(/\$\d+/g)||[];
-  assert.equal(new Set(params).size,60);
+  assert.equal(new Set(params).size,64);
 });

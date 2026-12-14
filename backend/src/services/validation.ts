@@ -13,8 +13,9 @@ export const loginSchema = z.object({
 });
 
 export const organizationSchema = z.object({
-  name: z.string().trim().max(160),
-  activity: z.string().trim().max(160),
+  // Lot 3 — PATCH partiel : un champ absent est conservé, jamais effacé.
+  name: z.string().trim().min(1).max(160).optional(),
+  activity: z.string().trim().min(1).max(160).optional(),
   customActivity: z.string().trim().max(240).optional(),
   siren: z.string().regex(/^\d{9}$/).optional().or(z.literal("")),
   siret: z.string().regex(/^\d{14}$/).optional().or(z.literal("")),

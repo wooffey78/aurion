@@ -28,6 +28,8 @@ export interface DocModel {
   device?: { serialNumber?: string; imei?: string };
   itemsLabel: string; quantityLabel: string; items: { label: string; quantity: string }[];
   warranty: string; reminderLabel?: string; reminderPenalty?: string; mileage: { km: string; rate: string; total: string; visible?: boolean }; totalTtc: string; cgv: string;
+  /** Lot 3 — détail HT/TVA/TTC/pénalités/déjà réglé/avoirs : le PDF dit la même chose que l'écran. */
+  amounts?: Array<[string, string]>;
   /** Logo de l'entreprise téléversé par l'utilisateur : unique identité émettrice affichée sur les documents. */
   logo?: { data: Buffer; mime: string };
 }
@@ -50,7 +52,7 @@ export function formatQty(n: unknown) {
   const v = Number.isFinite(parsedValue) ? parsedValue : 0;
   return Number.isInteger(v) ? String(v) : String(v).replace('.', ',');
 }
-const totalLabel = (m: DocModel) => (m.kind === 'invoice' ? 'TOTAL TTC À RÉGLER' : 'TOTAL TTC');
+const totalLabel = (m: DocModel) => (m.kind === 'invoice' ? 'RESTE À RÉGLER TTC' : 'TOTAL TTC');
 // Pied de page : nom commercial uniquement (l'identité légale de l'émetteur ne figure pas sur les documents).
 const footerText = (m: DocModel) => m.company.name || 'Aurion';
 /** Logo exploitable par les moteurs PDF/DOCX/ODT : PNG ou JPEG uniquement (le WebP est refusé au téléversement avec message depuis le correctif 078). */
@@ -305,6 +307,16 @@ export async function buildPdf(m: DocModel): Promise<Buffer> {
       rr(L, y, W, bh, 8).fillAndStroke(CARD, CARDLINE);
       label('Majoration de retard', L + 16, y + 8, W - 32);
       doc.font(FB).fontSize(11).fillColor(ink).text(m.reminderPenalty, R - 240, y + 16, { width: 224, align: 'right', lineGap: 1 });
+      y += bh + 8;
+    }
+    if (m.amounts?.length) {
+      const bh = 18 + m.amounts.length * 18;
+      y = need(y, bh + 8);
+      rr(L, y, W, bh, 8).fillAndStroke(CARD, CARDLINE);
+      m.amounts.forEach(([k, v], i) => {
+        doc.font(FR).fontSize(10).fillColor(muted).text(k, L + 16, y + 10 + i * 18, { width: W - 200 });
+        doc.font(FB).fontSize(10.5).fillColor(ink).text(v, R - 180, y + 10 + i * 18, { width: 164, align: 'right' });
+      });
       y += bh + 8;
     }
     let rowH = 72;
@@ -564,6 +576,13 @@ export async function buildDocx(m: DocModel): Promise<Buffer> {
       kids.push(spacer(220));
     }
   }
+  if (m.amounts?.length) {
+    kids.push(table([6500, CW - 6500], m.amounts.map(([k, v]) => new TableRow({ cantSplit: true, children: [
+      cell([p(k, { size: 20, color: MUTED })], 6500, { margins: 60 }),
+      cell([p(v, { size: 21, bold: true, align: AlignmentType.RIGHT })], CW - 6500, { margins: 60 }),
+    ] }))));
+    kids.push(spacer(220));
+  }
   if (V === 'minimal') {
     // Total : double filet au-dessus, libellé et montant à l'encre alignés à droite — aucun encart.
     kids.push(table([4000, CW - 4000], [new TableRow({ cantSplit: true, children: [
@@ -710,6 +729,7 @@ export function buildOdt(m: DocModel): Buffer {
   if (showsMileage(m)) body += tbl('Kilometrage', ['S1', 'S2'], tr(cell('Ccard', P('Plabel', 'Frais kilométriques') + P('Pwarr', `${m.mileage.km} km × ${m.mileage.rate}/km`)) + cell('Ccard', P('Pqty', m.mileage.total))));
   body += P('Pspace', '');
   if(m.reminderPenalty) body += tbl('Majoration', ['S1','S2'], tr(cell('Ccard', P('Plabel','Majoration de retard')) + cell('Ccard', P('Pqty',m.reminderPenalty))));
+  if (m.amounts?.length) body += tbl('Montants', ['S1', 'S2'], m.amounts.map(([k, v]) => tr(cell('Ccard', P('Pwarr', k)) + cell('Ccard', P('Pqty', v)))).join('')) + P('Pspace', '');
   if (PLAIN) {
     body += tbl('Total', ['W1', 'W2', 'W3'], tr(cell('Cplain', m.warranty ? `<text:p text:style-name="Plabel">Garantie</text:p>${P('Pwarr', m.warranty)}` : P('Pbody', '')) + cell('Cplain', P('Pbody', '')) + cell('Cplain', `<text:p text:style-name="Pdouble"/>${P('Ptotlabel', totalLabel(m))}${P('Ptotalplain', m.totalTtc)}`)));
   } else {

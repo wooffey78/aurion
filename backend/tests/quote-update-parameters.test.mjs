@@ -57,7 +57,8 @@ test('PATCH /quotes/:id garde exactement autant de paramètres liés que le SQL'
   // Bloc 5 : + 2 champs d'exonération e-reporting × 2 (présence + valeur) = 56. Contrat
   // structurel suivi (sémantique de présence inchangée), sans affaiblissement.
   // Bloc 8 : + catégorie d'activité du document × 2 et instantané du référentiel × 2 = 60.
-  assert.equal(Math.max(...placeholders), 60);
+  // Lot 1 : + base_target_ttc/discount_ttc/consumables_cost_ht/labor_explicit/structured_invoice = 65.
+  assert.equal(Math.max(...placeholders), 65);
   assert.match(sql, /mileage_mode=\$8/);
   assert.doesNotMatch(arrayBody, /mileageMode\s*,[\s\S]*mileageMode/);
 });

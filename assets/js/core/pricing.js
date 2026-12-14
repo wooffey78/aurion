@@ -16,7 +16,7 @@ function num(value, name, min, max) {
 }
 /** Convertit une décimale en unité entière sans opération monétaire flottante. */
 function decimalUnits(value, decimalPlaces, name) {
-    const raw = value === undefined || value === null || value === '' ? '0' : String(value).trim().replace(',', '.');
+    const raw = value === undefined || value === null || value === '' ? '0' : String(value).trim().replace(/[\s\u00a0\u202f]/g, '').replace(',', '.');
     const match = raw.match(/^([+-]?)(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i);
     if (!match)
         throw new Error(`Valeur invalide : ${name}`);
@@ -74,42 +74,40 @@ function contributionBasis(value) {
  *         résultat dépasse la précision entière sûre.
  */
 export function computePricing(input) {
-    const partValue = num(input.partCost, 'pièce', 0, 1e9);
-    const shipValue = num(input.shippingCost, 'livraison', 0, 1e9);
+    num(input.partCost, 'pièce', 0, 1e9);
+    num(input.shippingCost, 'livraison', 0, 1e9);
     // Prompt 03 — consommables : coût direct additionnel (hors pièces cataloguées), 0 par défaut.
-    const consumablesValue = num(input.consumablesCostHt, 'consommables', 0, 1e9);
-    const kmValue = num(input.mileageKm, 'kilométrage', 0, 1e7);
-    const legacyMileageValue = num(input.mileageRate, 'frais kilométriques', 0, 1e4);
-    const internalMileageValue = input.mileageInternalRate == null || input.mileageInternalRate === ''
-        ? legacyMileageValue : num(input.mileageInternalRate, 'coût kilométrique interne', 0, 1e4);
-    const clientMileageValue = input.mileageClientRate == null || input.mileageClientRate === ''
-        ? legacyMileageValue : num(input.mileageClientRate, 'tarif kilométrique client', 0, 1e4);
-    const vatValue = num(input.vatRate, 'TVA', 0, 100);
-    const coefficientValue = Math.max(0, num(input.coefficientValue ?? input.coefficientPercent, 'coefficient', 0, 1e6));
+    num(input.consumablesCostHt, 'consommables', 0, 1e9);
+    num(input.mileageKm, 'kilométrage', 0, 1e7);
+    num(input.mileageRate, 'frais kilométriques', 0, 1e4);
+    num(input.mileageInternalRate, 'coût kilométrique interne', 0, 1e4);
+    num(input.mileageClientRate, 'tarif kilométrique client', 0, 1e4);
+    num(input.vatRate, 'TVA', 0, 100);
+    num(input.coefficientValue ?? input.coefficientPercent, 'coefficient', 0, 1e6);
     const partQuantityValue = Math.max(1, num(input.partQuantity, 'quantité de pièces', 1, 1e7));
-    const internalLaborValue = num(input.laborInternalCostHt, 'coût interne main-d’œuvre', 0, 1e9);
+    num(input.laborInternalCostHt, 'coût interne main-d’œuvre', 0, 1e9);
     const explicitLaborValue = input.laborSellingHt === undefined || input.laborSellingHt === null || input.laborSellingHt === ''
         ? null : num(input.laborSellingHt, 'prix de vente main-d’œuvre', 0, 1e9);
-    const targetTtcValue = num(input.targetTtc, 'prix TTC', 0, 1e9);
-    const targetNetValue = num(input.targetNet, 'résultat net', -1e9, 1e9);
-    const part = decimalUnits(partValue, 2, 'pièce');
-    const ship = decimalUnits(shipValue, 2, 'livraison');
-    const consumables = decimalUnits(consumablesValue, 2, 'consommables');
-    const km = decimalUnits(kmValue, 6, 'kilométrage');
-    const legacyMileage = decimalUnits(legacyMileageValue, 6, 'frais kilométriques');
+    num(input.targetTtc, 'prix TTC', 0, 1e9);
+    num(input.targetNet, 'résultat net', -1e9, 1e9);
+    const part = decimalUnits(input.partCost, 2, 'pièce');
+    const ship = decimalUnits(input.shippingCost, 2, 'livraison');
+    const consumables = decimalUnits(input.consumablesCostHt, 2, 'consommables');
+    const km = decimalUnits(input.mileageKm, 6, 'kilométrage');
+    const legacyMileage = decimalUnits(input.mileageRate, 6, 'frais kilométriques');
     const internalMileageRate = input.mileageInternalRate == null || input.mileageInternalRate === ''
-        ? legacyMileage : decimalUnits(internalMileageValue, 6, 'coût kilométrique interne');
+        ? legacyMileage : decimalUnits(input.mileageInternalRate, 6, 'coût kilométrique interne');
     const clientMileageRate = input.mileageClientRate == null || input.mileageClientRate === ''
-        ? legacyMileage : decimalUnits(clientMileageValue, 6, 'tarif kilométrique client');
-    const vatBps = decimalUnits(vatValue, 2, 'TVA');
-    const coefficient = decimalUnits(coefficientValue, 2, 'coefficient');
+        ? legacyMileage : decimalUnits(input.mileageClientRate, 6, 'tarif kilométrique client');
+    const vatBps = decimalUnits(input.vatRate, 2, 'TVA');
+    const coefficient = decimalUnits(input.coefficientValue ?? input.coefficientPercent, 2, 'coefficient');
     const partQuantity = decimalUnits(partQuantityValue, 6, 'quantité de pièces');
-    const internalLabor = decimalUnits(internalLaborValue, 2, 'coût interne main-d’œuvre');
-    const explicitLabor = explicitLaborValue === null ? null : decimalUnits(explicitLaborValue, 2, 'prix de vente main-d’œuvre');
+    const internalLabor = decimalUnits(input.laborInternalCostHt, 2, 'coût interne main-d’œuvre');
+    const explicitLabor = explicitLaborValue === null ? null : decimalUnits(input.laborSellingHt, 2, 'prix de vente main-d’œuvre');
     // Prompt 03 — le TTC cible devient mutable : la remise est déduite AVANT calcul, la
     // valeur d'origine reste tracée dans listPriceTtc.
-    let targetTtc = decimalUnits(targetTtcValue, 2, 'prix TTC');
-    const targetNet = decimalUnits(targetNetValue, 2, 'résultat net');
+    let targetTtc = decimalUnits(input.targetTtc, 2, 'prix TTC');
+    const targetNet = decimalUnits(input.targetNet, 2, 'résultat net');
     // Distances et tarifs sont convertis en micro-unités : le résultat reste calculé en centimes.
     const mileageInternal = roundHalfUp(km * internalMileageRate, 10000000000n);
     const mileageClient = roundHalfUp(km * clientMileageRate, 10000000000n);
@@ -129,7 +127,8 @@ export function computePricing(input) {
     // (listPriceTtc − discountTtc = TTC effectif). Refusée sur le calcul inverse (driver net) :
     // le prix y est déduit du résultat visé, une remise n'y aurait pas de sens défini.
     const listPriceTtc = targetTtc;
-    const discount = decimalUnits(num(input.discountTtc, 'remise', 0, 1e9), 2, 'remise');
+    num(input.discountTtc, 'remise', 0, 1e9);
+    const discount = decimalUnits(input.discountTtc, 2, 'remise');
     if (discount > 0n) {
         if (driver === 'net')
             throw new Error('La remise TTC s’applique au calcul à partir du prix cible (driver « ttc »), pas au calcul inverse par résultat net.');
@@ -149,10 +148,10 @@ export function computePricing(input) {
         // 15.4.68 — une ligne de cotisation nulle ou mal formée (brouillon local, appel API) ne
         // doit jamais produire une exception technique : elle est traitée comme une cotisation à 0 %.
         const contribution = (rawContribution && typeof rawContribution === 'object' ? rawContribution : {});
-        const rateValue = num(contribution.rate, 'taux de cotisation', 0, 99.99);
+        num(contribution.rate, 'taux de cotisation', 0, 99.99);
         return {
             name: String(contribution.name || 'Cotisation'),
-            rateBps: decimalUnits(rateValue, 2, 'taux de cotisation'),
+            rateBps: decimalUnits(contribution.rate, 2, 'taux de cotisation'),
             basis: contributionBasis(contribution.basis),
             mandatory: contribution.mandatory !== false,
         };
@@ -178,7 +177,7 @@ export function computePricing(input) {
             for (const contribution of contributions) {
                 const basis = contribution.basis === 'gross_margin'
                     ? gross
-                    : contribution.basis === 'profit' ? provisional : revenue;
+                    : contribution.basis === 'profit' ? provisional : revenue + billedMileage;
                 const amount = multiplyRate(basis > 0n ? basis : 0n, contribution.rateBps);
                 accumulated += amount;
                 provisional = gross - accumulated;
@@ -215,20 +214,27 @@ export function computePricing(input) {
     }
     else if (driver === 'net' && explicitLabor !== null) {
         laborSelling = explicitLabor;
-        baseRevenue = adjustedPart + ship + mileageInternal + laborSelling;
+        baseRevenue = adjustedPart + ship + mileageInternal + consumables + laborSelling;
         baseTargetTtc = grossTtc(baseRevenue, vatBps);
         baseTtc = baseTargetTtc;
         totalHt = baseRevenue + billedMileage;
     }
     else if (explicitLabor !== null && targetTtc <= 0n) {
         laborSelling = explicitLabor;
-        baseRevenue = adjustedPart + ship + mileageInternal + laborSelling;
+        baseRevenue = adjustedPart + ship + mileageInternal + consumables + laborSelling;
         baseTargetTtc = grossTtc(baseRevenue, vatBps);
         baseTtc = baseTargetTtc;
         totalHt = baseRevenue + billedMileage;
     }
     else {
         // Le TTC saisi est la référence métier : on le conserve au centime près.
+        // targetIncludesMileage : le TTC saisi est alors le TOTAL client, km facturés
+        // inclus ; la base hors km en est déduite (jamais de double kilométrage).
+        if (input.targetIncludesMileage === true && mileageMode === 'client_price' && targetTtc > 0n) {
+            targetTtc = targetTtc - grossTtc(billedMileage, vatBps);
+            if (targetTtc < 0n)
+                throw new Error('Le prix TTC total est inférieur au kilométrage facturé.');
+        }
         baseTargetTtc = targetTtc;
         baseTtc = targetTtc;
         baseRevenue = roundHalfUp(targetTtc * BASIS_POINTS, BASIS_POINTS + vatBps);
@@ -243,7 +249,7 @@ export function computePricing(input) {
     let contributionsTotal = 0n;
     let provisionalProfit = grossMargin;
     for (const contribution of contributions) {
-        const base = contribution.basis === 'gross_margin' ? grossMargin : contribution.basis === 'profit' ? provisionalProfit : baseRevenue;
+        const base = contribution.basis === 'gross_margin' ? grossMargin : contribution.basis === 'profit' ? provisionalProfit : totalHt;
         const amount = multiplyRate(base > 0n ? base : 0n, contribution.rateBps);
         contributionsTotal += amount;
         provisionalProfit = grossMargin - contributionsTotal;
@@ -255,8 +261,8 @@ export function computePricing(input) {
     const vat = totalTtc - totalHt;
     const safeGrossMargin = safeCents(grossMargin, 'Marge brute');
     const safeNetResult = safeCents(netResult, 'Résultat net');
-    const grossMarginRate = baseRevenue > 0n ? Number(roundHalfUp(grossMargin * 10000n, baseRevenue)) / 100 : 0;
-    const netResultRate = baseRevenue > 0n ? Number(roundHalfUp(netResult * 10000n, baseRevenue)) / 100 : 0;
+    const grossMarginRate = totalHt > 0n ? Number(roundHalfUp(grossMargin * 10000n, totalHt)) / 100 : 0;
+    const netResultRate = totalHt > 0n ? Number(roundHalfUp(netResult * 10000n, totalHt)) / 100 : 0;
     // Prompt 03 — taux de marque : marge brute / prix de vente HT (≠ taux de marge, assis sur le CA).
     const markupRate = totalHt > 0n ? Number(roundHalfUp(grossMargin * 10000n, totalHt)) / 100 : 0;
     const result = {

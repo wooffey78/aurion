@@ -26,8 +26,8 @@ test('deep: settings fiscal auto-fill respects manual VAT/social edits', () => {
 
 test('deep: backend activity updates preserve previously manual fiscal fields', () => {
   const s = read('backend/src/routes/business.ts');
-  assert.match(s, /a\.social_auto_detected===false&&b\.urssafRate!==undefined/);
-  assert.match(s, /a\.vat_auto_detected===false&&b\.vatRate!==undefined/);
+  assert.match(s, /const keepManualSocial=b\.urssafRate!==undefined;/);
+  assert.match(s, /const keepManualVat=b\.vatRate!==undefined;/);
   assert.match(s, /social_auto_detected=\$6,vat_auto_detected=\$7/);
 });
 
@@ -37,13 +37,13 @@ test('deep: quote item catalog price is constrained to the quote activity', () =
   assert.match(s, /async function saveItems\(executor:SqlExecutor,quoteId:string,org:string,activityId:string/);
 });
 
-test('deep: organization sync returns fresh persisted organization data', () => {
+test('deep: organization GET is read-only and PATCH syncs supplied identity', () => {
   const s = read('backend/src/routes/organizations.ts');
   const getPos = s.indexOf('app.get("/organization"');
-  const syncPos = s.indexOf('await syncPrimaryActivityFromOrganization(request.auth!.organizationId);', getPos);
-  const selectPos = s.indexOf('const r = await query(', getPos);
-  assert.ok(syncPos > getPos && syncPos < selectPos);
-  assert.match(s, /await syncPrimaryActivityFromOrganization\(request\.auth!\.organizationId, \{ forceIdentity: true \}\);/);
+  const patchPos = s.indexOf('app.patch("/organization"', getPos);
+  assert.ok(getPos >= 0 && patchPos > getPos);
+  assert.doesNotMatch(s.slice(getPos, patchPos), /syncPrimaryActivityFromOrganization/);
+  assert.match(s.slice(patchPos), /if \(identitySupplied\) await syncPrimaryActivityFromOrganization\(request\.auth!\.organizationId, \{ forceIdentity: true \}\);/);
 });
 
 test('deep: document renderer propagates custom activity precisely', () => {
@@ -61,9 +61,9 @@ test('deep: catalog-driven quote state survives drafts and rejects cross-activit
   assert.match(quote, /catalogPricing\s*=.*q\?\(\(q\.catalogPricing\?\?q\.catalog_pricing\)!==false\):true/);
   assert.match(quote, /catalogPricing:catalogPricing/);
   assert.match(quote, /catalogPricing,.*finalPriceTtc/);
-  assert.match(quote, /catalogPricing=Boolean\(detectedService\)/);
+  assert.match(quote, /catalogPricing=manualTtc\?false:Boolean\(detectedService\)/); // lot 1 : TTC manuel jamais écrasé
   assert.match(business, /if\(item\.partId&&!part\)\{[\s\S]*throw new AurionError\('INVALID_INPUT'/);
-  assert.match(business, /catalogPricing=Boolean\(firstDefined\(body,'catalogPricing','catalog_pricing'\)/);
+  assert.match(business, /let catalogPricing=resolved\.catalogPricing;/); // lot 1 : résolution PATCH/manuel
   assert.match(business, /q\.catalog_pricing as \"catalogPricing\"/);
   assert.match(business, /from interventions where organization_id=\$1 and activity_id=\$2/);
   assert.match(business, /app\.get\('\/activities'.*syncPrimaryActivityFromOrganization/s);

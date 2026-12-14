@@ -14,7 +14,7 @@ test('les SAV financiers négatifs sont intégrés à la comptabilité et au pr�
   assert.match(accounting,/cur\.revenueHt\+=n\(r\.sav\)/);
   assert.match(business,/documentForecastEntries\(org,aid\)/);
   assert.match(business,/forecastEntries:cashForecast\.entries/);
-  assert.match(business,/forecastNet:cashForecast\.entries-forecastOut-expenseToReimburse/);
+  assert.match(business,/cashForecast\.entries\+committedIn-forecastOutputs/); // lot2: créances incluses au net
   assert.match(business,/savDeduction:savTotal/);
   const forecastService=fs.readFileSync(path.join(root,'backend/src/services/document-forecast.ts'),'utf8');
   assert.match(forecastService,/from sav_cases/);

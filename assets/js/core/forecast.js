@@ -60,27 +60,31 @@ export function deriveAutomaticForecastAssumptions(documents = [], activity = {}
   const ticketHtValues = sample.map(({ document }) => {
     const snapshotBaseHt = positiveNumber(document?.calculation_snapshot?.result?.baseRevenueHt);
     if (snapshotBaseHt > 0) return snapshotBaseHt;
+    // Base cotisations = HT total, km facturé inclus (même assiette que la compta encaissé).
     const explicitHt = positiveNumber(document.total_ht);
-    const billedMileageHt = document.mileage_mode === 'client_price' ? positiveNumber(document.mileage_total) : 0;
-    if (explicitHt > 0) return Math.max(0, explicitHt - billedMileageHt);
+    if (explicitHt > 0) return explicitHt;
     const ttc = positiveNumber(document.total_ttc);
     const vatRate = positiveNumber(document.vat_rate);
-    return ttc > 0 ? Math.max(0, ttc / (1 + vatRate / 100) - billedMileageHt) : 0;
+    return ttc > 0 ? ttc / (1 + vatRate / 100) : 0;
   }).filter(value => value > 0);
   const directCost = document => {
     const parts = positiveNumber(document.part_cost);
     const shipping = positiveNumber(document.shipping_cost);
     const labor = positiveNumber(document.labor_internal_cost_ht);
-    const mileage = document.mileage_mode === 'margin'
-      ? (positiveNumber(document.mileage_internal_rate) > 0
-        ? positiveNumber(document.mileage_km) * positiveNumber(document.mileage_internal_rate)
-        : positiveNumber(document.mileage_total))
-      : 0;
+    // Coût km interne dans tous les modes dès qu'un taux interne existe (client_price inclus).
+    const mileage = positiveNumber(document.mileage_internal_rate) > 0
+      ? positiveNumber(document.mileage_km) * positiveNumber(document.mileage_internal_rate)
+      : (document.mileage_mode === 'margin' ? positiveNumber(document.mileage_total) : 0);
+    // Franchise (vente 0 %) : TVA d'achat définitive au taux fournisseur ; inconnu = 0 + alerte.
+    const vatRateDoc = positiveNumber(document.vat_rate ?? activity.vat_rate ?? 0);
+    const purchaseVatKnown = document.purchase_vat_rate !== null && document.purchase_vat_rate !== undefined && document.purchase_vat_rate !== '';
+    if (document.purchase_vat_mode !== 'exempt' && vatRateDoc === 0 && !purchaseVatKnown && (parts + shipping) > 0) purchaseVatUnknown = true;
     const purchaseVatRate = document.purchase_vat_mode === 'exempt'
       ? 0
-      : positiveNumber(document.purchase_vat_rate ?? document.vat_rate ?? activity.vat_rate ?? 0);
+      : (purchaseVatKnown ? positiveNumber(document.purchase_vat_rate) : vatRateDoc);
     return parts + shipping + labor + mileage + (parts + shipping) * purchaseVatRate / 100;
   };
+  let purchaseVatUnknown = false;
   const costValues = sample.map(({ document }) => directCost(document));
   const configuredContributions = Array.isArray(activity.contributions)
     ? activity.contributions.filter(item => item && item.rate !== null && item.rate !== undefined
@@ -148,6 +152,7 @@ export function deriveAutomaticForecastAssumptions(documents = [], activity = {}
         : 'Aucun document récent permettant d’estimer les coûts directs.',
       fixedCostsNote: 'Aucune charge fixe récurrente structurée n’est enregistrée pour cette activité : 0 € retenu plutôt qu’un montant inventé.',
       reserveNote: reserveSource,
+      purchaseVatWarning: purchaseVatUnknown ? 'TVA d’achat non renseignée en franchise en base (293 B) : charge définitive absente des coûts prévisionnels. Renseignez le taux fournisseur (ex. 20 %).' : null,
     },
   };
 }

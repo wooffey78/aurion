@@ -3,6 +3,7 @@
 // Le rapport est une structure de sections chartables (le frontend la rend avec le module
 // charts.js, représentation au choix de l'utilisateur) et un texte honnête sur les limites.
 import type { SqlExecutor } from './sql-executor.js';
+import { collectedPaymentsCte } from './collected-revenue.js';
 
 export interface MonthlyReportInput {
   month: string; // AAAA-MM
@@ -115,9 +116,9 @@ export async function monthlyReportData(exec: SqlExecutor, organizationId: strin
   const start = new Date(Date.UTC(y, m - 1, 1));
   const end = new Date(Date.UTC(y, m, 1));
   const agg = (await exec.query(
-    `select
-       (select coalesce(sum(total_ttc),0) from quotes where organization_id=$1 and document_type='invoice' and created_at>=$2 and created_at<$3) as "caInvoicedTtc",
-       (select coalesce(sum(p.amount),0) from invoice_payments p where p.organization_id=$1 and p.paid_at>=$2 and p.paid_at<$3) as "caCollectedTtc",
+    `with ${collectedPaymentsCte({ org: '$1' })} select
+       (select coalesce(sum(total_ttc),0) from quotes where organization_id=$1 and document_type='invoice' and lower(coalesce(status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted','draft') and created_at>=$2 and created_at<$3) as "caInvoicedTtc",
+       (select coalesce(sum(amount),0) from collected_payments where paid_at>=$2 and paid_at<$3) as "caCollectedTtc",
        (select coalesce(sum(amount_ttc),0) from expense_reports where organization_id=$1 and spent_on>=$2::date and spent_on<$3::date) as "expensesTtc",
        (select count(*)::int from quotes where organization_id=$1 and document_type='quote' and sent_at>=$2 and sent_at<$3) as "quotesSentCount",
        (select count(*)::int from quotes where organization_id=$1 and document_type='quote' and status='accepted' and accepted_at>=$2 and accepted_at<$3) as "quotesAcceptedCount",
@@ -127,7 +128,7 @@ export async function monthlyReportData(exec: SqlExecutor, organizationId: strin
        -- la version précédente référençait la ligne externe depuis un agrégat (erreur 42803).
        (select coalesce(sum(g.total_due),0) from (
           select q.id,
-                 q.total_ttc - coalesce((select sum(p.amount) from invoice_payments p where p.quote_id=q.id and p.organization_id=q.organization_id),0) as total_due
+                 greatest(0,q.total_ttc - (case when exists(select 1 from invoice_payments p where p.quote_id=q.id) then coalesce((select sum(p.amount) from invoice_payments p where p.quote_id=q.id),0) else coalesce(q.amount_paid,0) end)) as total_due
           from quotes q
           where q.organization_id=$1 and q.document_type='invoice' and q.payment_status<>'paid'
             and q.sent_at is not null and coalesce(q.due_at,q.created_at)::date<current_date
@@ -137,23 +138,23 @@ export async function monthlyReportData(exec: SqlExecutor, organizationId: strin
     [organizationId, start.toISOString(), end.toISOString()],
   )).rows[0] as any;
   const series = (await exec.query(
-    `select to_char(d.m,'YYYY-MM') as "label",
-            coalesce((select sum(total_ttc) from quotes q where q.organization_id=$1 and q.document_type='invoice' and q.created_at>=d.m and q.created_at<d.m+interval '1 month'),0) as "invoicedTtc",
-            coalesce((select sum(p.amount) from invoice_payments p where p.organization_id=$1 and p.paid_at>=d.m and p.paid_at<d.m+interval '1 month'),0) as "collectedTtc"
+    `with ${collectedPaymentsCte({ org: '$1' })} select to_char(d.m,'YYYY-MM') as "label",
+            coalesce((select sum(total_ttc) from quotes q where q.organization_id=$1 and q.document_type='invoice' and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted','draft') and q.created_at>=d.m and q.created_at<d.m+interval '1 month'),0) as "invoicedTtc",
+            coalesce((select sum(amount) from collected_payments where paid_at>=d.m and paid_at<d.m+interval '1 month'),0) as "collectedTtc"
      from generate_series(($2::timestamptz - interval '5 months'),$2::timestamptz,interval '1 month') d(m)
      order by d.m`,
     [organizationId, start.toISOString()],
   )).rows;
   const breakdown = (await exec.query(
     `select payment_status as "label",count(*)::int as "count",coalesce(sum(total_ttc),0) as "totalTtc"
-     from quotes where organization_id=$1 and document_type='invoice' and created_at>=$2 and created_at<$3
+     from quotes where organization_id=$1 and document_type='invoice' and lower(coalesce(status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted','draft') and created_at>=$2 and created_at<$3
      group by payment_status order by 3 desc`,
     [organizationId, start.toISOString(), end.toISOString()],
   )).rows;
   const topClients = (await exec.query(
     `select c.name as "name",coalesce(sum(q.total_ttc),0) as "totalTtc"
      from quotes q join clients c on c.id=q.client_id
-     where q.organization_id=$1 and q.document_type='invoice' and q.created_at>=$2 and q.created_at<$3
+     where q.organization_id=$1 and q.document_type='invoice' and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted','draft') and q.created_at>=$2 and q.created_at<$3
      group by c.name order by 2 desc limit 5`,
     [organizationId, start.toISOString(), end.toISOString()],
   )).rows;

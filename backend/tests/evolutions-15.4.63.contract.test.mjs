@@ -94,7 +94,7 @@ test('8 — devis/factures : plus aucune ligne de pièce ajoutée automatiquemen
 test('9 — multi-prestations : ajout/retrait manuels, calculs, PDF et sauvegarde', () => {
   assert.match(quote, /id="add-service"/);
   assert.match(quote, /id="service-extras"/);
-  assert.match(quote, /const extrasTotal=\(\)=>serviceExtras\.reduce/);
+  assert.match(quote, /const extrasTotal=\(\)=>r2\(serviceExtras\.reduce/);
   assert.match(quote, /const addServiceExtra=\(\)=>/);
   assert.match(quote, /kind:'service'/);
   // 15.4.67 — le champ porte le TOTAL cumulé + la remise TTC tracée séparément.

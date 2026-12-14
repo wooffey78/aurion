@@ -11,6 +11,13 @@ import { query } from '../db.js';
 import { SYNC_ENTITIES, SYNC_SCHEMA_VERSION, syncEntityNames, pruneSyncJournal } from '../services/sync-replication.js';
 import { syncOpSchema, applySyncOps, type SyncOp } from '../services/sync-ops.js';
 
+// Chemins de stockage privé : jamais répliqués vers le client (133 logo d'activité).
+const redactSyncRow = (data: Record<string, unknown> | null) => {
+  if (!data || typeof data !== 'object') return data;
+  const { logo_key: _logoKey, ...rest } = data as Record<string, unknown>;
+  return rest;
+};
+
 export async function syncReplicationRoutes(app: FastifyInstance) {
   app.addHook('preHandler', app.requireAuth);
   const rate = { config: { rateLimit: { max: 240, timeWindow: '1 minute' } } };
@@ -43,7 +50,7 @@ export async function syncReplicationRoutes(app: FastifyInstance) {
     const rows = (await query<{ data: Record<string, unknown> }>(
       `select to_jsonb(t.*) as data from ${def.table} t${def.joinTable ? ` join ${def.joinTable} j on j.id=t.${def.joinKey}` : ''} where ${def.joinTable ? 'j.organization_id' : 't.organization_id'}=$1 order by t.${def.keyColumn || def.orderColumn || 'id'} asc limit $2 offset $3`,
       [org, limit, (page - 1) * limit]
-    )).rows.map(x => x.data);
+    )).rows.map(x => redactSyncRow(x.data));
     const cursor = (await query<{ cursor: string }>(
       'select coalesce(max(id),0)::text as cursor from sync_entity_changes where organization_id=$1', [org]
     )).rows[0]?.cursor ?? '0';
@@ -88,8 +95,9 @@ export async function syncReplicationRoutes(app: FastifyInstance) {
         `select to_jsonb(t.*) as data from ${def.table} t${def.joinTable ? ` join ${def.joinTable} j on j.id=t.${def.joinKey}` : ''} where ${keyPredicate} and ${orgPredicate}=$${keyValues.length + 1} limit 1`,
         [...keyValues, org]
       )).rows[0]?.data ?? null;
-      if (!data) continue; // déjà supprimée ensuite : le tombstone suivant la couvrira
-      out.push({ id: Number(c.id), entity: c.entity, entityId: c.entity_id, op: 'upsert', changedAt: c.changed_at, data });
+      const safeData = redactSyncRow(data);
+      if (!safeData) continue; // déjà supprimée ensuite : le tombstone suivant la couvrira
+      out.push({ id: Number(c.id), entity: c.entity, entityId: c.entity_id, op: 'upsert', changedAt: c.changed_at, data: safeData });
     }
     const cursor = out.length ? out[out.length - 1].id : since;
     return { cursor, hasMore: changes.length === limit, changes: out };

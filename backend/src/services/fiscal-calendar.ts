@@ -114,7 +114,7 @@ export function urssafDeadlines(year: number, periodicity: Periodicity | null): 
 export type MicroCategoryForThreshold = 'vente' | 'services';
 
 export interface ThresholdStatus {
-  kind: MicroCategoryForThreshold | 'mixed_global' | 'vat_sale' | 'vat_services';
+  kind: MicroCategoryForThreshold | 'vat_sale' | 'vat_services' | 'mixed_global' | 'vat_global';
   label: string;
   caHt: number;
   threshold: number;
@@ -172,23 +172,30 @@ export function thresholdStatuses(
         : `${Math.round(vatRatio * 1000) / 10} % du seuil TVA ${vatBase} € (majoré ${vatMajorated} €).`,
     });
   }
-  const sales = Math.max(0, Number(caByCategory.find(c => c.kind === 'vente')?.caHt || 0));
-  const services = Math.max(0, Number(caByCategory.find(c => c.kind === 'services')?.caHt || 0));
-  const combined = Math.round((sales + services) * 100) / 100;
-  const mixedGlobal = Number(ref.mixedGlobal || ref.sale);
-  const globalRatio = mixedGlobal > 0 ? combined / mixedGlobal : 0;
-  const globalPct = Math.round(globalRatio * 1000) / 10;
-  rows.push({
-    kind: 'mixed_global', label: 'Activité mixte · plafond global EI', caHt: combined,
-    threshold: mixedGlobal, ratio: Math.round(globalRatio * 1000) / 1000,
-    alertLevels: levels.filter(level => globalRatio >= level).map(level => ({
-      level: Math.round(level * 100), percent: Math.round(level * 100),
-      message: `Seuil global ${Math.round(level * 100)} % atteint (${Math.round(combined)} € / ${mixedGlobal} €) pour l'entreprise individuelle.`,
-    })),
-    message: globalRatio >= 1
-      ? `Plafond global de ${mixedGlobal} € atteint ou dépassé (${globalPct} %). Vérifiez les conséquences applicables auprès de l'URSSAF ou de votre expert-comptable.`
-      : `${globalPct} % du plafond global EI de ${mixedGlobal} € (référentiel ${ref.version}).`,
-  });
+  // Activité mixte / CA non affecté : plafond GLOBAL comparé au seuil global versionné
+  // (mixedGlobal, repli seuil vente) et franchise TVA globale au seuil ventes. Le global
+  // additionne TOUTES les entrées (vente + services + specific/non affecté passé en
+  // entrée supplémentaire par l'appelant) : avant, vente 150 000 + services 80 000
+  // = 230 000 > 203 100 ne déclenchait aucune alerte 100 %, et le non-affecté était
+  // invisible. Somme signée : un remboursement d'avoir réduit le CA global.
+  const globalCa = Math.round(caByCategory.reduce((t, c) => t + (Number(c.caHt) || 0), 0) * 100) / 100;
+  for (const [kind, threshold, label] of [
+    ['mixed_global', Number(ref.mixedGlobal || ref.sale), 'Activité mixte · plafond global EI (CA total, non affecté inclus)'],
+    ['vat_global', ref.vatSaleBase, 'Franchise TVA · plafond global (seuil ventes)'],
+  ] as Array<[ThresholdStatus['kind'], number, string]>) {
+    const ratio = threshold > 0 ? globalCa / threshold : 0;
+    const pct = Math.round(ratio * 1000) / 10;
+    rows.push({
+      kind, label, caHt: globalCa, threshold, ratio: Math.round(ratio * 1000) / 1000,
+      alertLevels: levels.filter(l => ratio >= l).map(l => ({
+        level: Math.round(l * 100), percent: Math.round(l * 100),
+        message: `Seuil global ${Math.round(l * 100)} % atteint (${Math.round(globalCa)} € / ${threshold} €) pour ${label}. Aucun blocage : vérifiez les règles applicables auprès de l'URSSAF ou de votre expert-comptable.`,
+      })),
+      message: ratio >= 1
+        ? `Plafond global de ${threshold} € atteint ou dépassé (${pct} %) sur le CA total, non affecté inclus (référentiel ${ref.version}). Vérifiez les conséquences applicables auprès de l'URSSAF ou de votre expert-comptable — aucune modification automatique.`
+        : `${pct} % du plafond global de ${threshold} € (CA total, non affecté inclus, référentiel ${ref.version}).`,
+    });
+  }
   return rows;
 }
 

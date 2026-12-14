@@ -315,6 +315,14 @@ try{
     await page.locator('.nav [data-view]').evaluateAll(nodes=>{nodes.find(n=>n.getAttribute('data-view')==='clients')?.click()});
     await page.waitForFunction(name=>document.querySelector('#client-grid')?.textContent?.includes(name),offlineClientName,{timeout:15000});
   }
+  // P0 mobile : aucun débordement horizontal à 320/390 px ni en paysage bas.
+  for(const viewport of [{width:320,height:640},{width:390,height:844},{width:844,height:390}]){
+    await page.setViewportSize(viewport);
+    await page.waitForTimeout(250);
+    const overflow=await page.evaluate(()=>({scrollWidth:document.documentElement.scrollWidth,innerWidth:window.innerWidth}));
+    if(overflow.scrollWidth>overflow.innerWidth+1)throw new Error('Débordement horizontal mobile '+viewport.width+'x'+viewport.height+' : scrollWidth='+overflow.scrollWidth+' > innerWidth='+overflow.innerWidth);
+  }
+  await page.setViewportSize({width:1440,height:1000});
   // Bruit console attendu, retiré après coup : le tableau de bord interroge /admin/me pour proposer le menu
   // admin ; un 403 pour un compte non administrateur est le contrat d'autorisation voulu (plugins/auth.ts),
   // géré par le front (S.isPlatformAdmin=false). Le navigateur journalise malgré tout l'échec réseau.
