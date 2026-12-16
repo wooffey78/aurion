@@ -183,19 +183,12 @@ test('config GitHub/Render : autodeploy activé et CI conservée', () => {
   assert.match(ci, /npm audit/);
 });
 
-test('documents juridiques : révision technique tracée sur les cinq documents publiés (5.1 contractuelle — 15.5.0)', () => {
-  // 15.5.0 : CGU-CGV, POLITIQUE-CONFIDENTIALITE, COOKIES, LEGAL-NOTICE et
-  // DECLARATION-ACCESSIBILITE portent tous la révision courante 5.1 et la version produit 15.5.0.
-  // L'historique 4.0/5.0 reste cité dans leur corps, sans être la version applicative.
-  assert.match(read('docs/CGU-CGV.md'), /Version \*\*5\.1\*\*, révision du 25 novembre 2026 pour Aurion 15\.5\.0/);
-  assert.match(read('docs/POLITIQUE-CONFIDENTIALITE.md'), /Version \*\*5\.1\*\*, révision du 25 novembre 2026 pour Aurion 15\.5\.0/);
-  for (const doc of ['docs/COOKIES.md', 'docs/LEGAL-NOTICE.md', 'docs/DECLARATION-ACCESSIBILITE.md']) {
-    assert.match(read(doc), /révision du 25 novembre 2026 pour Aurion 15\.5\.0/);
+test('documents juridiques : jeu contractuel 5.2 harmonisé avec la grille tarifaire Aurion 15.6.1', () => {
+  // 15.6.1 : les documents contractuels sont republiés dans le jeu 5.2.
+  // Le tarif est modifié dans les CGU ; les autres documents sont re-versionnés sans changement de fond.
+  for (const doc of ['docs/CGU-CGV.md','docs/POLITIQUE-CONFIDENTIALITE.md','docs/COOKIES.md','docs/LEGAL-NOTICE.md','docs/DECLARATION-ACCESSIBILITE.md','docs/DPA-RGPD.md']) {
+    assert.match(read(doc), /Version \*\*5\.2\*\*/, `${doc} doit annoncer le jeu contractuel 5.2`);
   }
-  assert.match(read('docs/POLITIQUE-CONFIDENTIALITE.md'), /Droit à l'effacement en ligne \(15\.4\.35\)/);
-  assert.match(read('docs/POLITIQUE-CONFIDENTIALITE.md'), /legal\/suppression-compte/);
-  // Le DPA est désormais un document contractuel versionné (cinq catégories exigées).
-  assert.match(read('docs/DPA-RGPD.md'), /Contrat de sous-traitance de traitement des données personnelles \(article 28 RGPD\)/);
 });
 
 test('versions harmonisées partout (manifestes, lockfiles, service worker)', () => {

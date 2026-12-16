@@ -28,12 +28,12 @@ test('comptabilité : l’annulation et les exports utilisent le même contrat v
   assert.match(exportService, /voided_at is null/);
 });
 
-test('juridique : la porte applicative et le pré-vol annoncent la même version 5.1', () => {
+test('juridique : la porte applicative et le pré-vol annoncent la même version 5.2', () => {
   const account = read('../src/services/account.ts');
   const verifier = read('../scripts/check-legal-readiness.mjs');
-  assert.match(account, /AURION_LEGAL_PUBLICATION_APPROVAL === '5\.1'/);
-  assert.match(account, /legalDocumentsReadyForContracts\(requiredVersion = '5\.1'\)/);
-  assert.match(verifier, /APPROVAL_EXPECTED = '5\.1'/);
+  assert.match(account, /AURION_LEGAL_PUBLICATION_APPROVAL === '5\.2'/);
+  assert.match(account, /legalDocumentsReadyForContracts\(requiredVersion = '5\.2'\)/);
+  assert.match(verifier, /APPROVAL_EXPECTED = '5\.2'/);
   assert.doesNotMatch(verifier, /APPROVAL_EXPECTED = '5\.0'|porte de publication 5\.0/);
   for (const doc of ['../../docs/GO-LIVE-15.4.51.md', '../../docs/CONTRAT-PILOTE.md']) {
     assert.doesNotMatch(read(doc), /v5\.0|5\.0\)/, `${doc} ne doit plus figer l’ancienne version`);
@@ -61,24 +61,27 @@ test('documents : les 20 modèles annoncés sont tous rendus et exposés par l�
   assert.equal([...ui.matchAll(/\['aurion-[a-z]+',/g)].length, 20, 'le carrousel doit afficher les 20 modèles');
 });
 
-test('tarification : une seule grille de 14 € / 151,20 € dans les plans et les CGU', () => {
-  const migration = read('../migrations/072_micro_enterprise_subscription_prices.sql');
+test('tarification : 19 € mensuel sans engagement et annuel à -10 % sont cohérents de la base aux CGU et Stripe', () => {
+  const migration = read('../migrations/135_subscription_pricing_19_month_10pct_yearly.sql');
   const cgu = read('../../docs/CGU-CGV.md');
   const tarifs = read('../../docs/TARIFS-ABONNEMENT.md');
   const pilot = read('../../docs/CONTRAT-PILOTE.md');
-  assert.match(migration, /when 'monthly' then 1400/);
-  assert.match(migration, /when 'yearly' then 15120/);
-  assert.match(cgu, /14,00 € par mois/);
-  assert.match(cgu, /151,20 € par an/);
-  assert.doesNotMatch(migration, /3900|1950/);
-  // La grille commerciale ne doit plus annoncer 39 € : c'était une documentation contradictoire.
-  assert.match(tarifs, /14,00 € TTC \/ mois/);
-  assert.match(tarifs, /151,20 € TTC \/ an/);
-  assert.doesNotMatch(tarifs, /39 €|19,50/);
-  // Le pilote est une remise de 50 % sur la grille réelle, pas un tarif indépendant.
-  assert.match(pilot, /7,00 €\/mois/);
-  assert.doesNotMatch(pilot, /19,50/);
-  // Le modèle livré est un paiement ponctuel : les CGU et le runbook doivent le dire.
+  const stripe = read('../../docs/CONFIGURATION-STRIPE.md');
+  const route = read('../src/routes/account.ts');
+  assert.match(migration, /when 'monthly' then 1900/);
+  assert.match(migration, /when 'yearly' then 20520/);
+  assert.equal(1900 * 12 * 0.9, 20520);
+  assert.match(cgu, /19,00 € TTC par mois/);
+  assert.match(cgu, /205,20 € TTC par an/);
+  assert.match(cgu, /sans durée minimale ni engagement/);
   assert.match(cgu, /sans reconduction automatique/);
-  assert.match(tarifs, /mode=payment/);
+  assert.match(tarifs, /19,00 € TTC \/ mois/);
+  assert.match(tarifs, /205,20 € TTC \/ an/);
+  assert.match(tarifs, /17,10 € \/ mois/);
+  assert.match(pilot, /9,50 €\/mois/);
+  assert.doesNotMatch([cgu, tarifs, pilot, stripe].join('\n'), /14,00 €|151,20 €|39 €/);
+  assert.match(route, /form\.set\('mode','payment'\)/);
+  assert.match(route, /price_data\]\[unit_amount/);
+  assert.doesNotMatch(stripe, /price_…|price_[A-Za-z0-9]+|mode=subscription/);
+  assert.match(stripe, /205,20 € TTC/);
 });
