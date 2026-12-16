@@ -1,6 +1,6 @@
 # Déclaration d’accessibilité — Aurion
 
-Version **5.1**, révision du 25 novembre 2026 pour Aurion 15.5.0 (mise à jour de la version 4.0 du 20 novembre 2026 ; les coordonnées et engagements du propriétaire sont inchangés ; révision technique compatible : droit à l'effacement en ligne depuis l'application et depuis la page publique).
+Version **5.2**, jeu contractuel du 16 décembre 2026 pour Aurion 15.6.1. Le contenu de la déclaration reste inchangé sur le fond ; elle est republiée dans le même jeu documentaire que les CGU/CGV 5.2.
 
 - Éditeur : Coulibaly Damien, entrepreneur individuel (micro-entreprise), nom commercial Easyweb-dev.
 - Contact pour signaler une difficulté : [easyfixit.reparation@gmail.com](mailto:easyfixit.reparation@gmail.com), 07 81 51 33 21.

@@ -1,6 +1,6 @@
 # Politique relative aux cookies et stockages du navigateur — Aurion
 
-Version **5.1**, révision du 25 novembre 2026 pour Aurion 15.5.0 (mise à jour de la version 4.0 du 20 novembre 2026 ; les coordonnées et engagements du propriétaire sont inchangés ; révision technique compatible : droit à l'effacement en ligne depuis l'application et depuis la page publique).
+Version **5.2**, jeu contractuel du 16 décembre 2026 pour Aurion 15.6.1. Le contenu de cette politique reste inchangé sur le fond ; elle est republiée avec le jeu documentaire des CGU/CGV 5.2, dont l’article 4 actualise les prix et les modalités de commande.
 
 Éditeur : Coulibaly Damien, EI, nom commercial Easyweb-dev. Contact : [easyfixit.reparation@gmail.com](mailto:easyfixit.reparation@gmail.com).
 

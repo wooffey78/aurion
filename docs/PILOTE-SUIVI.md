@@ -35,7 +35,7 @@ Règles : une question posée **≥ 2 fois** rejoint docs/GUIDE-DEMARRAGE-CLIENT
 Le pilote est **réussi** si TOUS les critères sont atteints :
 
 1. **≥ 7 clients sur 10** actifs à la semaine sur les 4 dernières semaines consécutives ;
-2. **≥ 5 clients** déclarent vouloir souscrire à 39 €/mois (déclaration datée, colonne verbatim + case dédiée ci-dessous) ;
+2. **≥ 5 clients** déclarent vouloir souscrire à 19 €/mois (déclaration datée, colonne verbatim + case dédiée ci-dessous) ;
 3. **Zéro incident de données** (aucune perte, aucune fuite inter-entreprises, aucune restauration d'urgence) ;
 4. **Zéro bug P1 ouvert depuis plus de 7 jours** ;
 5. **Temps médian jusqu'à la première facture émise ≤ 48 h** après l'onboarding ;
