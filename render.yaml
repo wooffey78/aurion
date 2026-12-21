@@ -12,13 +12,13 @@
 #   doit être supprimée dans le tableau de bord Render après bascule DNS + fenêtre de retour.
 #   Un service retiré du blueprint n'est jamais détruit par une synchronisation.
 # - Les secrets ne sont JAMAIS écrits ici : `sync: false` = à saisir dans le tableau de bord Render.
-# - autoDeploy activé (décision éditeur 15.4.35) : chaque push validé sur `main` déclenche
-#   le déploiement Render automatiquement. La CI GitHub (.github/workflows/aurion-ci.yml)
-#   garde son rôle de garde-fou : build + typecheck + tests avant le merge sur main.
-#   Déploiement manuel toujours possible : tableau de bord Render « Manual Deploy ».
+# - Déploiement automatique (décision éditeur 15.4.35) : `autoDeployTrigger: checksPass` attend
+#   les checks GitHub verts du commit avant de déclencher le déploiement Render. La CI GitHub
+#   (.github/workflows/aurion-ci.yml) garde son rôle de garde-fou : build + typecheck + tests
+#   avant le merge sur main. Déploiement manuel : tableau de bord Render « Manual Deploy ».
 # - Chaque démarrage applique les migrations additives (node dist/migrate.js) : sauvegarder la base avant tout déploiement
 #   (procédure et test de restauration : docs/RUNBOOK-PRODUCTION.md).
-# - PostgreSQL (base gérée) et OVH Object Storage (S3) sont des services externes non créés par ce blueprint.
+# - Ce blueprint déclare la base PostgreSQL Render gratuite ci-dessous ; OVH Object Storage (S3) reste externe.
 # - Synchroniser ce blueprint applique cette configuration au service `aurion` existant portant ce nom.
 # Base PostgreSQL de recette Render : `aurion-postgres-test-2` (plan gratuit, région Francfort).
 # Render injecte l'URL de connexion dans le service : AUCUN identifiant ni mot de passe n'est
@@ -26,10 +26,11 @@
 # la base durable de production reste Neon (docs/INFRA-POSTGRES-DURABLE.md).
 databases:
   - name: aurion-postgres-test-2
-    databaseName: aurion
-    user: aurion
+    databaseName: aurion_postgres_test_2
+    user: aurion_postgres_test_2_user
     plan: free
     region: frankfurt
+    postgresMajorVersion: "18"
 
 envVarGroups:
   - name: aurion-commun
@@ -50,11 +51,6 @@ envVarGroups:
         value: k1
       - key: AURION_CLOUD_QUOTA_THRESHOLDS
         value: "80,90,95,100"
-      # 15.4.51 — supervision : e-mail d'exploitation des lettres mortes (vide = désactivé).
-      # Le journal de sauvegarde vit sur le VPS OVH (cron nightly), pas sur Render : pas de
-      # variable ici ; AURION_BACKUP_LOG_PATH est documenté dans RUNBOOK-PRODUCTION.md §2.
-      - key: AURION_OPS_ALERT_EMAIL
-        sync: false
       - key: BILLING_VAT_RATE_BPS
         value: "0"
       - key: PLATFORM_SMTP_SECURITY
@@ -73,12 +69,17 @@ services:
     # est silencieuse, sans recommandés (paquet libreoffice-writer seul) et ne bloque jamais
     # le build : en cas d'échec, le comportement historique (PDF natif) est conservé et la
     # page Modèles de documents l'indique (statut « conversion » du serveur).
-    buildCommand: (apt-get update -qq && apt-get install -y -qq --no-install-recommends libreoffice-writer fonts-dejavu-core) > /tmp/libreoffice-install.log 2>&1 || echo 'LibreOffice indisponible sur ce serveur : modèles téléversés en DOCX/ODT, PDF natif.' ; npm ci --prefix backend --include=dev --no-audit --no-fund && npm run build
+    buildCommand: "(apt-get update -qq && apt-get install -y -qq --no-install-recommends libreoffice-writer fonts-dejavu-core) > /tmp/libreoffice-install.log 2>&1 || echo 'LibreOffice indisponible sur ce serveur : modèles téléversés en DOCX/ODT, PDF natif.' ; npm ci --prefix backend --include=dev --no-audit --no-fund && npm run build"
     startCommand: npm --prefix backend start
     healthCheckPath: /health/db
-    autoDeploy: true
+    autoDeployTrigger: checksPass
     envVars:
       - fromGroup: aurion-commun
+      # 15.4.51 — supervision : e-mail d'exploitation des lettres mortes (vide = désactivé).
+      # Le journal de sauvegarde vit sur le VPS OVH (cron nightly), pas sur Render : pas de
+      # variable ici ; AURION_BACKUP_LOG_PATH est documenté dans RUNBOOK-PRODUCTION.md §2.
+      - key: AURION_OPS_ALERT_EMAIL
+        sync: false
       - key: AURION_PUBLIC_ORIGIN
         # URL de démonstration Render actuelle (temporaire) : utilisée pour CORS/cookies tant que
         # la démonstration tourne ici. À remplacer par le domaine OVH canonique à la bascule
