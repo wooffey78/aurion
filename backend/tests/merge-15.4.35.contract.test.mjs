@@ -173,10 +173,14 @@ test('accueil : compteur serveur des rendez-vous programmés raccordé', () => {
 });
 
 // ---------------------------------------------------------------- déploiement GitHub + Render
-test('config GitHub/Render : autodeploy activé et CI conservée', () => {
+test('config GitHub/Render : déploiement après CI verte et CI conservée', () => {
   assert.ok(existsSync(join(root, '.github/workflows/aurion-ci.yml')), 'workflow CI manquant');
   const render = read('render.yaml');
-  assert.match(render, /autoDeploy: true/);
+  assert.match(render, /autoDeployTrigger: checksPass/);
+  assert.doesNotMatch(render, /autoDeploy: true/);
+  assert.match(render, /databaseName: aurion_postgres_test_2/);
+  assert.match(render, /user: aurion_postgres_test_2_user/);
+  assert.match(render, /postgresMajorVersion: "18"/);
   assert.match(render, /Les secrets ne sont JAMAIS écrits ici/);
   const ci = read('.github/workflows/aurion-ci.yml');
   assert.match(ci, /postgres:17-alpine/);
