@@ -5,7 +5,7 @@
 //  * champs obligatoires : nom, prénom, e-mail, modèle et au moins une réparation ;
 //  * téléphone et message facultatifs, jamais bloquants ;
 //  * atelier uniquement : aucun champ de déplacement, aucune adresse d'intervention ;
-//  * franchise en base : TVA à 0 % et mention « TVA non applicable, article 293 B du CGI » ;
+//  * franchise en base : TVA à 0 % et mention « TVA non applicable, art. L. 233-3 du CIBS » ;
 //  * montants en centimes entiers, arrondi commercial au centime (demi vers le haut) ;
 //  * le prix d'achat fournisseur n'entre jamais dans une réponse publique.
 
@@ -21,7 +21,7 @@ export const SITE_REPAIR_LABELS = [
   'Autre',
 ] as const;
 
-export const VAT_FRANCHISE_NOTICE = 'TVA non applicable, article 293 B du CGI';
+export { VAT_FRANCHISE_NOTICE } from './mentions.js';
 
 export type SiteQuoteErrorCode =
   | 'INVALID_ACTIVITY'
