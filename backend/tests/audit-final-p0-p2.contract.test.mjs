@@ -1,6 +1,6 @@
 // Audit final P0-P2 — tests de non-régression ciblés.
 // Ces tests vérifient les correctifs critiques : statut serveur réel, verrouillage des documents
-// émis, secrets Tiime chiffrés, montants TTC effectifs, cotisations, TVA 293 B, SIRET et Blueprint.
+// émis, secrets Tiime chiffrés, montants TTC effectifs, cotisations, TVA (art. L. 233-3 du CIBS), SIRET et Blueprint.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -66,13 +66,23 @@ test('P0-10 / P0-12 — migration 130 : deux activités, cotisations et prix Eas
   assert.match(migration, /public_price_ttc_cents=case[\s\S]*?is null or site_catalog_items\.public_price_ttc_cents=0/);
 });
 
-test('P0-11 — aucune TVA à 20 % inventée ; franchise 293 B par défaut', () => {
+test('P0-11 — aucune TVA à 20 % inventée ; franchise en base (art. L. 233-3 du CIBS) par défaut', () => {
   const auth = read('backend/src/routes/auth.ts');
   const mentions = read('backend/src/services/mentions.ts');
   const pdf = read('backend/src/services/pdf.ts');
+  const renderer = read('backend/src/services/document-renderer.ts');
+  const siteQuote = read('backend/src/services/site-quote.ts');
+  const businessProfile = read('backend/src/services/business-profile.ts');
+  const admin = read('backend/src/routes/admin.ts');
   assert.doesNotMatch(auth, /'Activité principale','À configurer',null,20\)/);
   assert.match(mentions, /vat_rate \?\? 0/);
-  assert.match(mentions, /293 B/);
+  // Mention exacte partagée par les modèles de devis et factures.
+  assert.match(mentions, /export const VAT_FRANCHISE_NOTICE = 'TVA non applicable, art\. L\. 233-3 du CIBS';/);
+  for (const source of [mentions, pdf, renderer, siteQuote, businessProfile, admin]) {
+    assert.match(source, /VAT_FRANCHISE_NOTICE/);
+    assert.doesNotMatch(source, /article 293 B du CGI/);
+  }
+  assert.doesNotMatch(mentions, /293 B/);
   assert.doesNotMatch(pdf, /TVA 20 %/);
   assert.match(pdf, /vatRate>0\?/);
 });
