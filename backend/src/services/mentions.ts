@@ -15,8 +15,8 @@ export const VAT_FRANCHISE_NOTICE = 'TVA non applicable, art. L. 233-3 du CIBS';
 
 /**
  * Garde de normalisation : un texte libre saisi ou un modèle personnalisé contenant
- * encore l'ancienne mention en dur (« TVA non applicable, article 293 B du CGI »,
- * variantes art./article, avec ou sans point final) est rendu avec la mention en
+ * encore l'ancienne mention en dur (référence à l'ancien article du CGI, variantes
+ * art./article, avec ou sans point final) est rendu avec la mention en
  * vigueur. Ne réécrit que cette mention exacte : une citation juridique volontaire
  * de l'ancien article sans la formulation « non applicable » n'est pas touchée.
  * Les documents déjà émis ne sont pas régénérés par cette garde (cache inchangé).
