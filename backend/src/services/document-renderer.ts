@@ -10,7 +10,7 @@ import { fileFromKey, privateRoot, STORAGE_BASE, readPrivateObject, writePrivate
 import { buildPdf, buildDocx, buildOdt, starterModel, formatEuro, formatQty, type DocModel } from './document-layout.js';
 export { starterModel, buildDocx, buildOdt };
 import { profileFor, defaultCgvFor } from './profiles.js';
-import { computeMentions, mentionLines } from './mentions.js';
+import { computeMentions, mentionLines, VAT_FRANCHISE_NOTICE } from './mentions.js';
 import { companyDisplayName } from './company.js';
 import { themeForDocumentStyle } from './document-styles.js';
 export { fileFromKey } from './storage.js';
@@ -71,7 +71,7 @@ export async function documentData(organizationId:string,quoteId:string){
  // « TTC + pénalités » comme total à régler en ignorant les paiements.
  const penaltyTotal=Number(x.total_penalty_amount||0), paidTotal=isInvoice?Number(x.amount_paid||0):0, creditTotal=isInvoice?Number(x.credit_total||0):0;
  const amountDue=Math.max(0,Number(x.total_ttc||0)+penaltyTotal-paidTotal-creditTotal);
- const vatNotice=Number(x.total_tva||0)===0?'0,00 € — TVA non applicable, article 293 B du CGI':formatEuro(x.total_tva);
+ const vatNotice=Number(x.total_tva||0)===0?`0,00 € — ${VAT_FRANCHISE_NOTICE}`:formatEuro(x.total_tva);
  const amounts:Array<[string,string]>=[['Total HT',formatEuro(x.total_ht)],['TVA',vatNotice],['Total TTC',formatEuro(x.total_ttc)]];
  if(penaltyTotal>0)amounts.push(['Majorations de retard',formatEuro(penaltyTotal)]);
  if(paidTotal>0)amounts.push(['Déjà réglé','− '+formatEuro(paidTotal)]);
