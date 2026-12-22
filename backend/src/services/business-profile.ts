@@ -1,12 +1,13 @@
 // Initialisation idempotente du profil d'entreprise Damien Coulibaly :
 // deux activités (EasyFixit, EasyWeb-Dev) dans la MÊME entreprise individuelle,
-// franchise en base (art. 293 B), cotisations sur encaissé, atelier uniquement.
+// franchise en base (art. L. 233-3 du CIBS), cotisations sur encaissé, atelier uniquement.
 //
 // Aucun prix de réparation n'est inventé : les lignes du catalogue public sont créées
 // avec public_price_ttc_cents = NULL (« sur devis »). Seul le tarif EasyWeb-Dev est connu
 // et fourni par l'entrepreneur : 90 € la page. Une valeur déjà saisie n'est jamais écrasée.
 
 import { adminQuery } from '../db.js';
+import { VAT_FRANCHISE_NOTICE } from './mentions.js';
 
 export const BUSINESS_IDENTITY = {
   legalName: 'Coulibaly Damien',
@@ -180,7 +181,7 @@ export async function bootstrapBusinessProfile(organizationId: string, actorUser
     organizationId,
     revenueBasis: 'collected',
     vatRegime: 'franchise',
-    vatNotice: 'TVA non applicable, article 293 B du CGI',
+    vatNotice: VAT_FRANCHISE_NOTICE,
     activities,
     catalogItems,
     warrantyPolicies,

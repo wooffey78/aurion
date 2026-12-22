@@ -3,6 +3,7 @@ const pdfkit=async()=>(await import('pdfkit')).default as unknown as typeof PDFK
 import { query } from '../db.js';
 import { clientSummary } from './clients.js';
 import { themeForDocumentStyle } from './document-styles.js';
+import { VAT_FRANCHISE_NOTICE } from './mentions.js';
 
 function money(v:any){return `${Number(v||0).toFixed(2).replace('.',',')} €`}
 /**
@@ -32,7 +33,7 @@ export async function quotePdf(organizationId:string,id:string){const theme=awai
  const lines:[string,string][]=items.length
   ?items.map((i:any)=>[`${esc(i.label)} × ${Number(i.quantity)}`,money(Number(i.unit_price)*Number(i.quantity))])
   :[['Prestation',esc(x.intervention||x.product||'')]];
- const vatLine=Number(x.total_tva)===0?'0,00 € — TVA non applicable, article 293 B du CGI':money(x.total_tva);
+ const vatLine=Number(x.total_tva)===0?`0,00 € — ${VAT_FRANCHISE_NOTICE}`:money(x.total_tva);
  const rows:Array<[string,string]>=[['Client',esc(x.client_name||'')]];
  if(x.document_type==='credit_note'){rows.push(['Facture rectifiée',esc(x.source_invoice_number||'')],['Motif de l’avoir',esc(x.intervention||'')]);}
  rows.push(['Adresse',esc(x.billing_address_snapshot||x.client_address||'')]);
@@ -127,7 +128,7 @@ export async function partPdf(organizationId:string,id:string){const theme=await
   if(!r.rowCount)throw new Error('NOT_FOUND');
   const x=r.rows[0];
   const o=(await query('select name,activity,siret from organizations where id=$1',[organizationId])).rows[0]||{};
-  // P0 — le taux de TVA vient de l'activité ; sans taux, franchise 293 B. Aucun taux figé.
+  // P0 — le taux de TVA vient de l'activité ; sans taux, franchise en base (art. L. 233-3 du CIBS). Aucun taux figé.
   const activityVat=(await query('select vat_rate from activities where id=$1 and organization_id=$2',[x.activity_id,organizationId])).rows[0];
   const vatRate=Number(activityVat?.vat_rate||0);
   const rows:[string,string][]=[

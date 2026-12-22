@@ -11,6 +11,7 @@ export interface Mention { key: string; text: string; source: MentionSource; not
 const GOODS = ['smartphone-repair', 'computer-repair', 'plumbing', 'electrical', 'auto', 'building'];
 const WORKS = ['plumbing', 'electrical', 'building', 'auto'];
 const CONSUMER = ['smartphone-repair', 'computer-repair', 'plumbing', 'electrical', 'auto', 'building', 'beauty', 'cleaning'];
+export const VAT_FRANCHISE_NOTICE = 'TVA non applicable, art. L. 233-3 du CIBS';
 export const DEFAULT_PAYMENT_TERMS = 'Paiement à réception de facture. Escompte pour paiement anticipé : néant. En cas de retard : pénalités au taux de trois fois le taux d’intérêt légal. Indemnité forfaitaire de recouvrement de 40 € : applicable uniquement aux retards de paiement entre professionnels (clients professionnels).';
 
 export interface MentionCtx {
@@ -39,11 +40,11 @@ export function computeMentions(c: MentionCtx): Mention[] {
   if (c.company.siret || c.company.siren) push('identity', identityText, 'provided', undefined, /SIRE[NT]/i);
   else out.push({ key: 'identity', text: '', source: 'needs_confirmation', note: 'SIRET / SIREN non renseigné : à saisir dans Paramètres → Identité légale.' });
 
-  // P0 — aucune TVA n'est supposée : sans taux saisi, la franchise 293 B est la seule
-  // formulation exacte. Un taux à 20 % ne doit jamais être inventé par défaut.
+  // P0 — aucune TVA n'est supposée : sans taux saisi, la franchise en base (art. L. 233-3
+  // du CIBS) est la seule formulation exacte. Un taux à 20 % ne doit jamais être inventé par défaut.
   const rate = Number(c.activity.vat_rate ?? 0);
   if (rate > 0) push('vat', `Montants exprimés en euros TTC (TVA ${rate.toLocaleString('fr-FR')} %).`, 'auto', undefined, /TVA|T\.V\.A/i);
-  else push('vat', 'TVA non applicable, article 293 B du CGI.', 'auto', 'À confirmer : cette mention suppose que vous relevez de la franchise en base de TVA.', /293\s*B|TVA non applicable/i);
+  else push('vat', `${VAT_FRANCHISE_NOTICE}.`, 'auto', 'À confirmer : cette mention suppose que vous relevez de la franchise en base de TVA.', /L\.\s*233-3|CIBS|TVA non applicable/i);
 
   if (c.kind === 'quote') {
     const d = Number(c.activity.quote_validity_days || 30);
