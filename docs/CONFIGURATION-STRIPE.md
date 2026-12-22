@@ -1,10 +1,10 @@
 # Configuration Stripe — runbook éditeur (15.6.1)
 
-Procédure d'activation de la facturation d'abonnement Aurion. **Opérations console = éditeur** ; le code applicatif calcule le montant à partir de la table `plans` et crée une session Stripe Checkout à paiement ponctuel. Il ne consomme aucun identifiant `price_…` ni prix récurrent Stripe.
+Procédure d'activation de la facturation d'abonnement Aurion. **Opérations console = éditeur** ; le code applicatif calcule le montant à partir de la table `plans` et crée une session Stripe Checkout à paiement ponctuel. Il ne consomme aucun identifiant de prix ni prix récurrent Stripe.
 
 ## 1. Produits et montant
 
-Aucun prix récurrent ni identifiant de prix ne doit être créé pour le fonctionnement actuel. Le code fournit à Stripe `price_data` (devise EUR, montant et nom du plan) dans chaque Checkout :
+Aucun prix récurrent ni identifiant de prix ne doit être créé pour le fonctionnement actuel. Le code fournit à Stripe le prix ponctuel (devise EUR, montant et nom du plan) dans chaque Checkout :
 
 - Mensuel : **19,00 € TTC**, une période d'un mois prépayée, sans engagement ni prélèvement automatique.
 - Annuel : **205,20 € TTC**, douze mois prépayés, remise de 10 %, sans reconduction automatique.
@@ -16,7 +16,7 @@ La table `plans` est l'unique source de montants (`1900` et `20520` centimes ave
 - `STRIPE_SECRET_KEY` (clé test d'abord, puis production) — consommée par `billingConfigured()` et le service de Checkout.
 - `STRIPE_WEBHOOK_SECRET` — secret du point de terminaison webhook créé à l'étape 3.
 - `APP_BASE_URL` — URL canonique HTTPS utilisée pour les URL de retour Checkout.
-- `BILLING_VAT_RATE_BPS` — actuellement `0`; vérifier le régime fiscal réel avant d'activer des paiements. Toute modification du taux modifie le TTC calculé à partir de `plans.price_ht_cents` : les montants publics annoncés doivent alors être revérifiés.
+- `BILLING_VAT_RATE_BPS` — actuellement `0`; vérifier le régime fiscal réel avant d'activer des paiements. Toute modification du taux modifie le TTC calculé à partir du montant HT stocké pour chaque formule : les montants publics annoncés doivent alors être revérifiés.
 
 Aucune variable `AURION_STRIPE_PRICE_ID` n'est requise par le code actuel. Ne pas en inventer ni en ajouter.
 
@@ -35,7 +35,7 @@ Test : envoyer un événement test de Checkout depuis Stripe et vérifier la ré
 2. Déclencher le checkout mensuel : le montant transmis à Stripe doit être 19,00 € ; payer avec la carte de test → retour `#/dashboard?billing=success` → activation de la période d'un mois.
 3. Déclencher le checkout annuel : le montant transmis doit être 205,20 € ; vérifier l'activation d'une période de douze mois.
 4. Vérifier la facture d'abonnement générée : période, montant total, taux de TVA et identité de l'éditeur cohérents.
-5. Ne pas recommander de configuration Stripe Billing / `mode=subscription` : le code actuel n'implémente pas le prélèvement automatique ni le renouvellement récurrent.
+5. Ne pas recommander de configuration Stripe Billing / un mode d'abonnement automatique : le code actuel n'implémente pas le prélèvement automatique ni le renouvellement récurrent.
 6. Vérifier l'expiration sans nouvelle commande → lecture seule (`READ_ONLY_MODE`) → conservation 60 jours → export complet toujours possible.
 
 ## 5. Passage en production
