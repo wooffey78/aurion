@@ -89,7 +89,7 @@ test('catégories sur encaissé proratisé, résidu MO/km/remise inclus, sans li
   assert.equal(r.caHt, 1700);
   const services = r.rows.find(x => x.category === 'services_bic');
   assert.equal(services.caHt, 500);
-  assert.equal(services.contributionsTotal, 107.5); // 500 × (21,2 + 0,3) %
+  assert.equal(services.contributionsTotal, 109.9); // 500 × (21,2 + 0,3 + 0,48) %
   const vente = r.rows.find(x => x.category === 'vente_bic');
   assert.equal(vente.caHt, 1000);
   assert.equal(vente.contributionsTotal, 124); // 1000 × (12,3 + 0,1) %
@@ -102,7 +102,7 @@ test('split : remise négative non clampée', () => {
     [{ amountHt: 1000, category: 'services_bic' }, { amountHt: -100, category: 'services_bic' }],
     null, [BUILTIN_REFERENTIAL_2026], '2026-03-01');
   assert.equal(r.caHt, 900);
-  assert.equal(r.contributionsTotal, 193.5);
+  assert.equal(r.contributionsTotal, 197.82); // 900 × 21,98 %
 });
 
 test('seuils : plafond global mixte 150 000 + 80 000 > 203 100 alerté', () => {

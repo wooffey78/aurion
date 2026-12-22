@@ -63,6 +63,9 @@ test('cotisations : CFP commerçant 0,10 % pour la vente, artisan 0,30 % pour le
   assert.equal(artisan.category, 'services_bic');
   assert.equal(artisan.socialRate, 21.2);
   assert.equal(artisan.cfpRate, 0.3, 'artisan : CFP 0,30 %');
+  assert.equal(ratesOf(artisan)['Taxe CMA'], 0.48, 'artisan : taxe CMA 0,48 %');
+  assert.equal(detectFiscalSettings('EI_MICRO', 'plumbing', 'Dépannage plomberie', '').socialRate, 21.98,
+    'total artisan 21,2 + 0,3 + 0,48 = 21,98 %');
 
   const commercial = detectContributionPresets('EI_MICRO', 'plumbing', 'Dépannage plomberie', '', null, true);
   assert.equal(commercial.category, 'services_bic');
