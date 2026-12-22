@@ -136,7 +136,7 @@ test('UI historique mensuel : revenueHt/revenue + repli local, trésorerie encai
   assert.match(ui, /m\.revenueHt\?\?m\.revenue/);
   assert.match(ui, /displayMonths/);
   assert.match(ui, /collectedMonthTtc/);
-  assert.match(ui, /TVA d’achat définitive \(franchise 293 B/);
+  assert.match(ui, /TVA d’achat définitive \(franchise en base, art\. L\. 233-3 du CIBS/);
   const biz = src('../src/routes/business.ts');
   assert.match(biz, /collectedTtc/);
   assert.match(biz, /cashForecast\.entries\+committedIn-forecastOutputs/);
