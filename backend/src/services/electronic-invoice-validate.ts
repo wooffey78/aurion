@@ -164,9 +164,11 @@ export function validateUbl(xml: string, expected: {
     if (Math.abs(recomputed - vatTotal / 100) > 0.02) fail('BR-CO-17', `TVA calculée (${recomputed.toFixed(2)}) ≠ TVA déclarée (${vatTotal / 100}).`);
   } else if (category === 'E') {
     if (percent !== 0) fail('BR-CO-17', 'Catégorie E avec taux non nul.');
-    if (vatTotal !== 0) fail('BR-E-09', 'Catégorie E (franchise 293 B) avec TVA non nulle.');
+    if (vatTotal !== 0) fail('BR-E-09', 'Catégorie E (franchise en base, art. L. 233-3 du CIBS) avec TVA non nulle.');
     const reason = text(subtotal?.['cac:TaxCategory']?.['cbc:TaxExemptionReason']);
-    if (!reason.includes('293 B')) fail('BR-E-10', 'Motif d’exonération « TVA non applicable, art. 293 B du CGI » absent.');
+    // Motif en vigueur émis par Aurion ; l'ancien motif reste accepté à la validation
+    // pour les documents déjà générés/archivés avant le changement de référence.
+    if (!/L\.\s*233-3|293\s*B/.test(reason)) fail('BR-E-10', 'Motif d’exonération « TVA non applicable, art. L. 233-3 du CIBS » absent.');
   } else {
     fail('BG-23', 'Catégorie de TVA inattendue.');
   }
@@ -295,8 +297,8 @@ export function validateCii(xml: string, expected: {
     if (Math.abs(recomputed - vatTotal / 100) > 0.02) fail('BR-CO-17', `TVA calculée (${recomputed.toFixed(2)}) ≠ TVA déclarée (${vatTotal / 100}).`);
   } else if (taxCategory === 'E') {
     if (taxPercent !== 0) fail('BR-CO-17', 'Catégorie E avec taux non nul.');
-    if (vatTotal !== 0) fail('BR-E-09', 'Catégorie E (franchise 293 B) avec TVA non nulle.');
-    if (!text(tax?.['ram:ExemptionReason']).includes('293 B')) fail('BR-E-10', 'Motif d’exonération « TVA non applicable, art. 293 B du CGI » absent.');
+    if (vatTotal !== 0) fail('BR-E-09', 'Catégorie E (franchise en base, art. L. 233-3 du CIBS) avec TVA non nulle.');
+    if (!/L\.\s*233-3|293\s*B/.test(text(tax?.['ram:ExemptionReason']))) fail('BR-E-10', 'Motif d’exonération « TVA non applicable, art. L. 233-3 du CIBS » absent.');
   } else {
     fail('BG-23', 'Catégorie de TVA inattendue.');
   }

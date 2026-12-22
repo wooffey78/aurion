@@ -29,7 +29,7 @@ export function generateCiiInvoice(doc: EinvoiceDocument): string {
   if (doc.seller.siret && !/^\d{14}$/.test(doc.seller.siret)) throw new Error('SIRET vendeur invalide.');
   const typeCode = doc.typeCode || '380';
   const vatCategory = doc.vatRate > 0 ? 'S' : 'E';
-  if (vatCategory === 'E' && CENT(doc.vatAmount) !== 0) throw new Error('Catégorie E (franchise 293 B) avec TVA non nulle : régime TVA incohérent, émission refusée.');
+  if (vatCategory === 'E' && CENT(doc.vatAmount) !== 0) throw new Error('Catégorie E (franchise en base, art. L. 233-3 du CIBS) avec TVA non nulle : régime TVA incohérent, émission refusée.');
   const allowance = Math.max(0, CENT(doc.allowanceAmount || 0));
   const prepaid = Math.min(Math.max(0, CENT(doc.prepaidAmount || 0)), Math.max(0, CENT(doc.grossTotal)));
   const due = CENT(doc.grossTotal) - prepaid;

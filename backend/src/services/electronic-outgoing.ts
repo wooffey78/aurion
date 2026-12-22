@@ -203,7 +203,7 @@ export async function prepareElectronicInvoice(
   const { lines, allowanceAmount } = buildElectronicLines(row, saleItems);
   const issueDate = row.created_at;
   // Régime TVA explicite : taux du document, sinon taux d'activité ; jamais un 0
-  // silencieux quand une TVA est facturée (franchise 293 B ≠ taux inconnu).
+  // silencieux quand une TVA est facturée (franchise en base ≠ taux inconnu).
   const vatRateRaw = row.vat_rate ?? row.activity_vat_rate;
   if (vatRateRaw == null && Number(row.total_tva || 0) !== 0) {
     throw new ElectronicOutgoingError('EINVOICE_VAT_RATE_MISSING', 'Taux de TVA absent alors qu’une TVA est facturée : confirmez le régime TVA avant l’émission électronique.', 422);

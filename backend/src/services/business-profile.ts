@@ -26,7 +26,14 @@ export const SITE_ACTIVITIES_SEED = [
     description: 'Réparation de smartphones en atelier à Challans — écran, batterie, façade arrière.',
     email: 'contact@easyfixit-smartphone.com',
     origin: 'https://easyfixit.netlify.app',
-    urssafRate: 21.2,
+    // Taux agrégé calculateur : 21,2 % micro-social BIC artisan + 0,3 % CFP
+    // + 0,48 % taxe CMA = 21,98 % (ventilation seedée ci-dessous).
+    urssafRate: 21.98,
+    contributions: [
+      { name: 'Cotisations sociales', rate: 21.2 },
+      { name: 'Contribution à la formation professionnelle', rate: 0.3 },
+      { name: 'Taxe CMA', rate: 0.48 },
+    ],
   },
   {
     code: 'easyweb',
@@ -35,8 +42,12 @@ export const SITE_ACTIVITIES_SEED = [
     email: 'contact@easyweb-dev.com',
     origin: 'https://easyfixit.netlify.app',
     // Création de sites : prestations BNC non réglementées, taux social 2026.
-    // La CFP (0,20 %) est comptabilisée séparément par le référentiel micro.
-    urssafRate: 25.6,
+    // Taux agrégé calculateur : 25,6 % micro-social + 0,2 % CFP = 25,8 %.
+    urssafRate: 25.8,
+    contributions: [
+      { name: 'Cotisations sociales', rate: 25.6 },
+      { name: 'Contribution à la formation professionnelle', rate: 0.2 },
+    ],
   },
 ] as const;
 
@@ -100,6 +111,18 @@ export async function bootstrapBusinessProfile(organizationId: string, actorUser
       [organizationId, seed.code, seed.name, seed.description, seed.urssafRate],
     )).rows[0];
     if (!existing) created.push(`activité ${seed.code}`);
+
+    // Ventilation des cotisations : seedée uniquement si l'activité n'a aucune ligne
+    // (une saisie existante est conservée, comme dans la migration 132).
+    for (const [position, contribution] of seed.contributions.entries()) {
+      await adminQuery(
+        `insert into activity_contributions(activity_id,name,rate,basis,mandatory,variable,source,position)
+         select $1,$2,$3,'ca_ht',true,false,'référentiel micro 2026',$4
+          where not exists(select 1 from activity_contributions c where c.activity_id=$1)
+         on conflict(activity_id,name) do nothing`,
+        [activity.id, contribution.name, contribution.rate, position],
+      );
+    }
 
     const channel = (await adminQuery(
       `insert into site_channels(organization_id,activity_id,code,label,public_origin,contact_email,contact_phone,active)

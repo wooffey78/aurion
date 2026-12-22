@@ -141,7 +141,7 @@ export async function partPdf(organizationId:string,id:string){const theme=await
     ['Stock',esc(x.stock??0)],
     ...(x.min_stock_threshold!=null?[['Seuil d’alerte',esc(x.min_stock_threshold)] as [string,string]]:[]),
     ['Prix de vente HT',money(x.selling_price)],
-    [`Prix de vente TTC${vatRate>0?` (TVA ${vatRate.toLocaleString('fr-FR')} %)`:' (TVA non applicable, art. 293 B du CGI)'}`,money(Number(x.selling_price||0)*(1+vatRate/100))],
+    [`Prix de vente TTC${vatRate>0?` (TVA ${vatRate.toLocaleString('fr-FR')} %)`:` (${VAT_FRANCHISE_NOTICE})`}`,money(Number(x.selling_price||0)*(1+vatRate/100))],
     ...((Array.isArray(x.suppliers)&&x.suppliers.length)?[['Fournisseurs (prix d’achat HT)',x.suppliers.map((s:any)=>`${esc(s.supplier||'—')} · ${money(s.purchasePrice)}`).join('  ·  ')] as [string,string]]:[]),
   ];
   return {buffer:await makePdf('FICHE PRODUIT',{name:x.name?`${o.name||''}`:o.name,activity:o.activity,siret:o.siret},rows,undefined,theme),row:x};

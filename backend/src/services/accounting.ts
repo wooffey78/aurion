@@ -11,7 +11,7 @@ export async function monthlyAccounting(orgId:string,activityId:string,year?:num
  const params:any[]=[orgId,activityId];if(year)params.push(year);
  const entParams:any[]=[orgId,activityId];if(year)entParams.push(year);
  const act=(await query('select vat_rate,vat_regime from activities where id=$1 and organization_id=$2',[activityId,orgId]).catch(()=>({rows:[]}))).rows[0]||{};
- const franchise=Number(act.vat_rate??-1)===0||/franchise|293/i.test(String(act.vat_regime||''));
+ const franchise=Number(act.vat_rate??-1)===0||/franchise|293|CIBS/i.test(String(act.vat_regime||''));
  const [inv,ent,exp,refunds]=await Promise.all([query(`
    with ${collectedPaymentsCte({org:'$1',activity:'$2'})},
    payment_rows as (
@@ -22,7 +22,7 @@ export async function monthlyAccounting(orgId:string,activityId:string,year?:num
             -- interne est renseigné ; en margin sans taux, mileage_total est le coût.
             (case when coalesce(cp.mileage_internal_rate,0)>0 then coalesce(cp.mileage_km,0)*cp.mileage_internal_rate
                   when cp.mileage_mode='margin' then coalesce(cp.mileage_total,0) else 0 end)::numeric internal_mileage,
-            -- TVA d'achat : définitive en franchise (vente à 0 %, 293 B) si le taux
+            -- TVA d'achat : définitive en franchise (vente à 0 %, art. L. 233-3 du CIBS) si le taux
             -- fournisseur est connu ; déductible seulement si assujetti (vente > 0).
             (case when cp.purchase_vat_mode='exempt' or coalesce(cp.vat_rate,0)<>0 or cp.purchase_vat_rate is null then 0
                   else (coalesce(cp.part_cost,0)+coalesce(cp.shipping_cost,0))*cp.purchase_vat_rate/100 end)::numeric purchase_vat_definitive,
@@ -72,7 +72,7 @@ export async function monthlyAccounting(orgId:string,activityId:string,year?:num
  const byMonth=new Map<string,MonthRow>();
  const blank=(month:string):MonthRow=>({month,revenueHt:0,collectedTtc:0,vat:0,purchases:0,purchaseVat:0,purchaseVatDefinitive:0,social:0,mileage:0,invoiceCount:0,warnings:[]});
  for(const r of inv.rows){if(!r.month)continue;const k=String(r.month).slice(0,10);const row:MonthRow={...blank(k),revenueHt:n(r.revenue_ht),collectedTtc:n(r.collected_ttc),vat:n(r.vat),purchases:n(r.purchases),purchaseVat:n(r.purchase_vat),purchaseVatDefinitive:n(r.purchase_vat_definitive),social:n(r.social),mileage:n(r.mileage),invoiceCount:Number(r.invoice_count||0)};
-   if(Number(r.purchase_vat_unknown||0)>0)row.warnings.push('TVA d’achat non renseignée en franchise en base (293 B) sur au moins un document encaissé : charge définitive absente des coûts. Renseignez le taux fournisseur (ex. 20 %).');
+   if(Number(r.purchase_vat_unknown||0)>0)row.warnings.push('TVA d’achat non renseignée en franchise en base (art. L. 233-3 du CIBS) sur au moins un document encaissé : charge définitive absente des coûts. Renseignez le taux fournisseur (ex. 20 %).');
    if(Number(r.social_rate_missing||0)>0){const w=socialZeroWarning(row.revenueHt,row.social);if(w)row.warnings.push(w);}
    byMonth.set(k,row)}
  for(const r of refunds.rows){if(!r.month)continue;const k=String(r.month).slice(0,10);const cur:MonthRow=byMonth.get(k)||blank(k);cur.collectedTtc-=n(r.ttc);cur.revenueHt-=n(r.ht);cur.vat-=n(r.vat);cur.social-=n(r.social);byMonth.set(k,cur)}
