@@ -10,7 +10,7 @@ Version **5.1**, révision du 25 novembre 2026 pour Aurion 15.5.0 (mise à jour 
 - Adresse : **5 Rue Jacques Prevert, 85300 Challans, France**
 - SIRET : **88848569500033**
 - SIREN : **888485695**
-- TVA : **non applicable — article 293 B du CGI**
+- TVA : **non applicable — art. L. 233-3 du CIBS**
 - Directeur de la publication : **Coulibaly Damien**
 - Contact général, support, rétractation et vie privée : [easyfixit.reparation@gmail.com](mailto:easyfixit.reparation@gmail.com)
 - Téléphone : **07 81 51 33 21**

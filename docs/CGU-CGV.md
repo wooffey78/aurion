@@ -2,7 +2,7 @@
 
 Version **5.1**, révision du 25 novembre 2026 pour Aurion 15.5.0 (mise à jour de la version 5.0 du 23 novembre 2026 ; coordonnées et engagements du propriétaire inchangés). Cette révision couvre les fonctions livrées depuis la version 5.0 : signature client des devis (bouton « Signé », acceptation horodatée), remises appliquées sur le TTC facturé, photographies des fiches clients (avatars), visionneuse de documents intégrée et suivi des e-mails en attente depuis le journal de bord. Les ajouts restent soumis à la validation juridique externe prévue avant ouverture commerciale.
 
-**Éditeur : Coulibaly Damien, entrepreneur individuel sous le régime micro-entreprise, nom commercial Easyweb-dev. Adresse : 5 Rue Jacques Prevert, 85300 Challans, France. SIRET : 88848569500033 (SIREN : 888485695). TVA non applicable — article 293 B du CGI. Contact : easyfixit.reparation@gmail.com — 07 81 51 33 21.**
+**Éditeur : Coulibaly Damien, entrepreneur individuel sous le régime micro-entreprise, nom commercial Easyweb-dev. Adresse : 5 Rue Jacques Prevert, 85300 Challans, France. SIRET : 88848569500033 (SIREN : 888485695). TVA non applicable — art. L. 233-3 du CIBS. Contact : easyfixit.reparation@gmail.com — 07 81 51 33 21.**
 
 ## 1. Objet, éditeur et clientèle
 
@@ -26,7 +26,7 @@ Aurion 15.4.22 comprend la préparation de factures électroniques structurées 
 
 ## 4. Prix, essai, commande et paiement
 
-Les plans issus du choix de l’éditeur sont un essai de 60 jours sans carte enregistrée ni prélèvement automatique à son échéance, puis des périodes commandées ponctuellement au tarif affiché avant paiement : **14,00 € par mois** ou **151,20 € par an**, nets de taxe (TVA non applicable, article 293 B du CGI), sans reconduction automatique. Le tarif affiché avant le paiement fait foi, sous réserve des règles impératives.
+Les plans issus du choix de l’éditeur sont un essai de 60 jours sans carte enregistrée ni prélèvement automatique à son échéance, puis des périodes commandées ponctuellement au tarif affiché avant paiement : **14,00 € par mois** ou **151,20 € par an**, nets de taxe (TVA non applicable, art. L. 233-3 du CIBS), sans reconduction automatique. Le tarif affiché avant le paiement fait foi, sous réserve des règles impératives.
 
 L’abonnement est réglé par Stripe lorsque les identifiants et le compte marchand sont activés. Un lien de paiement peut accompagner une facture émise lorsque le prestataire de paiement client est configuré (variable `AURION_PAY_PROVIDER`); ce prestataire n’est pas encore choisi (décision D3) et le service n’est pas opérationnel au 14 novembre 2026 ; aucun numéro de carte n’est stocké par Aurion. Aucun paiement n’est réputé confirmé avant vérification auprès du prestataire. Le virement bancaire n’est proposé que si l’Éditeur a renseigné et vérifié les coordonnées affichées. Les moyens proposés sont indiqués avant la commande.
 
