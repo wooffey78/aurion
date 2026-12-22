@@ -5,7 +5,7 @@ import { adminQuery as query, logAdminAccess, withTenant } from '../db.js';
 import { config } from '../config.js';
 import { isAdmin, status as setTicketStatus, STATUS_LABELS } from './support.js';
 import { bootstrapBusinessProfile } from '../services/business-profile.js';
-import { computeQuoteTotals, nextDocumentNumber } from '../services/site-quote.js';
+import { computeQuoteTotals, nextDocumentNumber, VAT_FRANCHISE_NOTICE } from '../services/site-quote.js';
 import { quotePdf } from '../services/pdf.js';
 import { sendPlatformMail } from '../services/platform-mailer.js';
 import { encryptSecret, decryptSecret } from '../services/secrets.js';
@@ -337,7 +337,7 @@ export async function adminRoutes(app:FastifyInstance){
   });
 
   // --------------------------------------------------------------- deux activités / profil d'entreprise
-  // Initialisation idempotente : EasyFixit + EasyWeb-Dev, franchise 293 B, encaissement,
+  // Initialisation idempotente : EasyFixit + EasyWeb-Dev, franchise en base (art. L. 233-3 du CIBS), encaissement,
   // garanties et catalogue public. Aucun prix de réparation n'est inventé.
   app.get('/admin/organizations', async () => ({
     organizations: (await query('select id,name,siret,city,revenue_basis,created_at from organizations order by created_at limit 200')).rows,
@@ -465,7 +465,7 @@ export async function adminRoutes(app:FastifyInstance){
     const dueAt = new Date(Date.now() + 30 * 86400000);
     const snapshot = {
       version: 2, source: 'site-quote-request', requestId: id,
-      vatRatePercent: vatRateBps / 100, vatNotice: vatRateBps === 0 ? 'TVA non applicable, article 293 B du CGI' : null,
+      vatRatePercent: vatRateBps / 100, vatNotice: vatRateBps === 0 ? VAT_FRANCHISE_NOTICE : null,
       lines, totals, purchaseCostCents, approvedBy: request.auth!.userId,
       activityCategory,
     };
@@ -508,7 +508,7 @@ export async function adminRoutes(app:FastifyInstance){
         const amount = (totals.ttcCents / 100).toFixed(2).replace('.', ',');
         const text = `Bonjour ${row.first_name},\n\nVotre devis ${number} est joint à ce message.\n\n` +
           `${row.model ? 'Modèle : ' + row.model + '\n' : ''}Réparation : ${repairs.join(', ') || intervention}\n` +
-          `Montant TTC : ${amount} €\nTVA non applicable, article 293 B du CGI.\n\n` +
+          `Montant TTC : ${amount} €\n${VAT_FRANCHISE_NOTICE}.\n\n` +
           `Atelier uniquement : 5 rue Jacques Prévert, 85300 Challans.\n` +
           `Téléphone : 07 81 51 33 21.\n${warrantyText}\n\n` +
           `Devis valable 30 jours.\n\n` +
