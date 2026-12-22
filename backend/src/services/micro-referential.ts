@@ -374,7 +374,7 @@ async function collectedCategoryAccounting(
 function mergeParts(parts: CategorySplitResult[]): CategorySplitResult {
   const total: CategorySplitResult = {
     version: parts[0]?.version || null, effectiveFrom: parts[0]?.effectiveFrom || null, source: parts[0]?.source || null,
-    rows: [], caHt: 0, socialTotal: 0, cfpTotal: 0, contributionsTotal: 0, taxTotal: 0, unassignedHt: 0,
+    rows: [], caHt: 0, socialTotal: 0, cfpTotal: 0, cmaTotal: 0, contributionsTotal: 0, taxTotal: 0, unassignedHt: 0,
     warnings: [...new Set(parts.flatMap(x => x.warnings))],
   };
   const byCat = new Map<string, CategorySplitRow>();
