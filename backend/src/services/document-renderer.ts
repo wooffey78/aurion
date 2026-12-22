@@ -10,7 +10,7 @@ import { fileFromKey, privateRoot, STORAGE_BASE, readPrivateObject, writePrivate
 import { buildPdf, buildDocx, buildOdt, starterModel, formatEuro, formatQty, type DocModel } from './document-layout.js';
 export { starterModel, buildDocx, buildOdt };
 import { profileFor, defaultCgvFor } from './profiles.js';
-import { computeMentions, mentionLines, VAT_FRANCHISE_NOTICE } from './mentions.js';
+import { computeMentions, mentionLines, normalizeVatNotice, VAT_FRANCHISE_NOTICE } from './mentions.js';
 import { companyDisplayName } from './company.js';
 import { themeForDocumentStyle } from './document-styles.js';
 export { fileFromKey } from './storage.js';
@@ -77,7 +77,7 @@ export async function documentData(organizationId:string,quoteId:string){
  if(paidTotal>0)amounts.push(['Déjà réglé','− '+formatEuro(paidTotal)]);
  if(creditTotal>0)amounts.push(['Avoirs émis','− '+formatEuro(creditTotal)]);
  const title=isInvoice?'FACTURE':'DEVIS'; const reminderLabel=isInvoice&&Number(x.reminder_count||0)>0?`${title} · ${Number(x.reminder_count)>=4?'4e':Number(x.reminder_count)===3?'3e':Number(x.reminder_count)===2?'2e':'1ère'} relance`:title;
- const cgv=x.cgv_snapshot||x.activity_cgv||defaultCgvFor(profile.code,profile.title);
+ const cgv=x.cgv_snapshot||normalizeVatNotice(x.activity_cgv||defaultCgvFor(profile.code,profile.title));
  // Logo de l'activité du document (133), repli logo de l'entreprise : identité affichée sur les documents, avec le nom commercial.
  let logo:DocModel['logo'];
  if(x.logo_key){
@@ -121,7 +121,8 @@ async function templateDocx(templatePath:string,values:DocData,out:string){
  for(const e of zip.getEntries()){
    if(!e.entryName.endsWith('.xml')) continue;
    const txt=e.getData().toString('utf8');
-   if(txt.includes('{{')) e.setData(Buffer.from(tagAwareReplace(txt,values),'utf8'));
+   const replaced=txt.includes('{{')?tagAwareReplace(txt,values):txt;
+   e.setData(Buffer.from(normalizeVatNotice(replaced),'utf8'));
  }
  await fs.writeFile(out,zip.toBuffer());
 }
@@ -129,7 +130,7 @@ async function templateDocx(templatePath:string,values:DocData,out:string){
 async function templateOdt(templatePath:string,values:DocData,out:string){
  const zip=new AdmZip(templatePath); const e=zip.getEntry('content.xml');
  if(!e) throw new Error('ODT_TEMPLATE_INVALID');
- e.setData(Buffer.from(replacePlainXml(e.getData().toString('utf8'),values),'utf8'));
+ e.setData(Buffer.from(normalizeVatNotice(replacePlainXml(e.getData().toString('utf8'),values)),'utf8'));
  await fs.writeFile(out,zip.toBuffer());
 }
 

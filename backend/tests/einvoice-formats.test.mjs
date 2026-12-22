@@ -82,14 +82,15 @@ test('UBL : sans option TVA sur les débits ni adresse de livraison, aucune ment
   assert.ok(!xml.includes('<cac:Delivery>'), 'pas de bloc livraison sans adresse distincte');
 });
 
-test('UBL : franchise en base (taux 0) => catégorie E avec motif art. 293 B', { skip }, () => {
+test('UBL : franchise en base (taux 0) => catégorie E avec motif art. L. 233-3 du CIBS', { skip }, () => {
   const doc = baseDoc();
   doc.vatRate = 0; doc.vatAmount = 0; doc.grossTotal = doc.netTotal;
   const xml = generateUblInvoice(doc);
   const result = validateUbl(xml, expectationsOf(doc));
   assert.deepEqual(result.issues, [], JSON.stringify(result.issues));
   assert.ok(xml.includes('<cbc:ID>E</cbc:ID>'), 'catégorie E');
-  assert.ok(xml.includes(VAT_EXEMPTION_REASON), 'motif d’exonération art. 293 B');
+  assert.ok(xml.includes(VAT_EXEMPTION_REASON), 'motif d’exonération art. L. 233-3 du CIBS');
+  assert.equal(VAT_EXEMPTION_REASON, 'TVA non applicable, art. L. 233-3 du CIBS');
 });
 
 test('UBL : quantités décimales et arrondis au centime exacts (BR-CO-10)', { skip }, () => {
@@ -145,7 +146,7 @@ test('CII : document valide profil Factur-X BASIC, mentions et arithmétique cor
   assert.ok(xml.includes('DateTimeString format="102">20260902'), 'date au format 102');
 });
 
-test('CII : franchise en base => catégorie E + motif art. 293 B ; falsification détectée', { skip }, () => {
+test('CII : franchise en base => catégorie E + motif art. L. 233-3 du CIBS ; falsification détectée', { skip }, () => {
   const doc = baseDoc();
   doc.vatRate = 0; doc.vatAmount = 0; doc.grossTotal = doc.netTotal;
   const xml = generateCiiInvoice(doc);

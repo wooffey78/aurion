@@ -30,14 +30,15 @@ test('source unique encaissé : union paiements + payées sans ligne, factures n
   assert.doesNotMatch(src('../src/services/accounting-export.ts'), /from invoice_payments p join quotes/);
 });
 
-test('franchise 293 B : TVA achat définitive incluse, inconnue = alerte, jamais déductible', () => {
+test('franchise en base (art. L. 233-3 du CIBS) : TVA achat définitive incluse, inconnue = alerte, jamais déductible', () => {
   // Pièce 100 € HT + livraison 8 €, TVA fournisseur 20 % => 21,60 € de charge définitive.
   assert.deepEqual(
     purchaseVatTreatment({ vatRate: 0, purchaseVatMode: 'auto', purchaseVatRate: 20, partCost: 100, shippingCost: 8 }),
     { rate: 20, definitive: 21.6, deductible: 0, warning: null });
   const unknown = purchaseVatTreatment({ vatRate: 0, purchaseVatMode: 'auto', purchaseVatRate: null, partCost: 100, shippingCost: 8 });
   assert.equal(unknown.definitive, 0);
-  assert.match(unknown.warning, /293 B/);
+  assert.match(unknown.warning, /art\. L\. 233-3 du CIBS/);
+  assert.doesNotMatch(unknown.warning, /293 B/);
   // Assujetti 20 % : déductible, pas définitive.
   assert.deepEqual(
     purchaseVatTreatment({ vatRate: 20, purchaseVatMode: 'auto', purchaseVatRate: null, partCost: 100, shippingCost: 0 }),
@@ -89,7 +90,7 @@ test('catégories sur encaissé proratisé, résidu MO/km/remise inclus, sans li
   assert.equal(r.caHt, 1700);
   const services = r.rows.find(x => x.category === 'services_bic');
   assert.equal(services.caHt, 500);
-  assert.equal(services.contributionsTotal, 107.5); // 500 × (21,2 + 0,3) %
+  assert.equal(services.contributionsTotal, 109.9); // 500 × (21,2 + 0,3 + 0,48) %
   const vente = r.rows.find(x => x.category === 'vente_bic');
   assert.equal(vente.caHt, 1000);
   assert.equal(vente.contributionsTotal, 124); // 1000 × (12,3 + 0,1) %
@@ -102,7 +103,7 @@ test('split : remise négative non clampée', () => {
     [{ amountHt: 1000, category: 'services_bic' }, { amountHt: -100, category: 'services_bic' }],
     null, [BUILTIN_REFERENTIAL_2026], '2026-03-01');
   assert.equal(r.caHt, 900);
-  assert.equal(r.contributionsTotal, 193.5);
+  assert.equal(r.contributionsTotal, 197.82); // 900 × 21,98 %
 });
 
 test('seuils : plafond global mixte 150 000 + 80 000 > 203 100 alerté', () => {
@@ -135,7 +136,7 @@ test('UI historique mensuel : revenueHt/revenue + repli local, trésorerie encai
   assert.match(ui, /m\.revenueHt\?\?m\.revenue/);
   assert.match(ui, /displayMonths/);
   assert.match(ui, /collectedMonthTtc/);
-  assert.match(ui, /TVA d’achat définitive \(franchise 293 B/);
+  assert.match(ui, /TVA d’achat définitive \(franchise en base, art\. L\. 233-3 du CIBS/);
   const biz = src('../src/routes/business.ts');
   assert.match(biz, /collectedTtc/);
   assert.match(biz, /cashForecast\.entries\+committedIn-forecastOutputs/);

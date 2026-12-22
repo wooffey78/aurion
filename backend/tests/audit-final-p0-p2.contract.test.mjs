@@ -83,6 +83,10 @@ test('P0-11 — aucune TVA à 20 % inventée ; franchise en base (art. L. 233-3 
     assert.doesNotMatch(source, /article 293 B du CGI/);
   }
   assert.doesNotMatch(mentions, /293 B/);
+  // La garde de normalisation reconnaît l'ancienne mention pour la réécrire :
+  // seul son motif de reconnaissance la vise, elle n'est émise nulle part.
+  assert.match(mentions, /OLD_VAT_NOTICE_RE/);
+  assert.match(mentions, /export function normalizeVatNotice/);
   assert.doesNotMatch(pdf, /TVA 20 %/);
   assert.match(pdf, /vatRate>0\?/);
 });
@@ -125,4 +129,27 @@ test('A — Blueprint Render : base aurion-postgres-test-2 déclarée, aucun sec
   assert.match(yaml, /name: aurion-postgres-test-2/);
   assert.match(yaml, /fromDatabase:[\s\S]*?name: aurion-postgres-test-2/);
   assert.doesNotMatch(yaml, /postgres(?:ql)?:\/\/[^\s"']*:[^\s"']*@/i);
+});
+
+
+test('mention TVA : normalisation des textes libres et motif e-facture alignés', () => {
+  const mentions = read('backend/src/services/mentions.ts');
+  const renderer = read('backend/src/services/document-renderer.ts');
+  const ubl = read('backend/src/services/electronic-invoice-ubl.ts');
+  const validate = read('backend/src/services/electronic-invoice-validate.ts');
+  assert.match(mentions, /export function normalizeVatNotice/);
+  assert.match(mentions, /normalizeVatNotice\(\(c\.activity\.legal_notes/);
+  assert.match(renderer, /normalizeVatNotice\(x\.activity_cgv/);
+  assert.match(renderer, /normalizeVatNotice\(replaced\)/);
+  assert.match(ubl, /VAT_EXEMPTION_REASON = VAT_FRANCHISE_NOTICE/);
+  // Validation : nouveau motif émis, ancien motif encore accepté (documents archivés).
+  assert.match(validate, /L\\\.\\s\*233-3\|293\\s\*B/);
+});
+
+test('URSSAF : bootstrap EasyFixit 21,98 % ventilé, EasyWeb-Dev BNC 25,8 %', () => {
+  const profile = read('backend/src/services/business-profile.ts');
+  assert.match(profile, /urssafRate: 21\.98/);
+  assert.match(profile, /\{ name: 'Taxe CMA', rate: 0\.48 \}/);
+  assert.match(profile, /urssafRate: 25\.8/);
+  assert.match(profile, /insert into activity_contributions/);
 });

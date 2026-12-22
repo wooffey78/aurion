@@ -102,5 +102,5 @@ test('bloc7: unitaire (build) — options EI uniquement, refus société, histor
   const legacy = mod.detectFiscalSettings('SARL — société à responsabilité limitée', 'auto', 'Garage Dubois', '');
   assert.match(legacy.socialRegime, /Travailleur indépendant/);
   const legacyMicro = mod.detectFiscalSettings('Entreprise individuelle — micro-entreprise', 'auto', 'Réparation smartphone', '');
-  assert.equal(legacyMicro.socialRate, 21.5);
+  assert.equal(legacyMicro.socialRate, 21.98); // 21,2 micro-social + 0,3 CFP + 0,48 taxe CMA
 });

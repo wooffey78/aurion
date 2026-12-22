@@ -18,7 +18,7 @@ La mention `identity` est calculée sur les données de l'**organisation** (SIRE
 | Clé | Mention | Comportement |
 |---|---|---|
 | `mediator` | Médiateur de la consommation (vente aux clients particuliers) — nom et coordonnées de l'organisme de médiation | **Rappel non bloquant (15.4.54)** : saisie dans Paramètres → Activités → Facturation et documents (`mediator_info`) ; tant qu'elle manque, la fenêtre « Facturer » affiche un simple rappel avec renvoi Paramètres — l'émission n'est jamais refusée (clé `mediator`, liste `REMINDER_MENTION_KEYS`) |
-| `vat` | TVA au taux configuré, ou « TVA non applicable, article 293 B du CGI » | Auto (avec note de confirmation pour la franchise en base) — jamais `needs_confirmation` : ne bloque pas |
+| `vat` | TVA au taux configuré, ou « TVA non applicable, art. L. 233-3 du CIBS » | Auto (avec note de confirmation pour la franchise en base) — jamais `needs_confirmation` : ne bloque pas |
 | `payment` | Conditions de paiement ; à défaut, formulation générale légale (pénalités au taux légal ×3, indemnité 40 € clients professionnels) | Auto — adaptée dans Paramètres → Mentions légales |
 | `validity` | Validité du devis (30 jours par défaut, paramétrable) | Auto / saisie — concerne les devis, jamais bloquante |
 | `legal-warranty` | Garanties légales (L217-3 s. C. conso ; 1641 s. C. civ.) pour la vente de biens | Auto pour les profils « biens » |

@@ -17,8 +17,10 @@ const XML_ESCAPE = (value: string): string =>
 export const UBL_CUSTOMIZATION_ID = 'urn:cen.eu:en16931:2017';
 export const OPERATION_CATEGORIES = ['LB', 'PS', 'LBPS'] as const;
 export type OperationCategory = (typeof OPERATION_CATEGORIES)[number];
+import { VAT_FRANCHISE_NOTICE } from './mentions.js';
+
 export const VAT_ON_PAYMENT_NOTICE = 'Option pour le paiement de la TVA sur les débits acceptée.';
-export const VAT_EXEMPTION_REASON = 'TVA non applicable, art. 293 B du CGI';
+export const VAT_EXEMPTION_REASON = VAT_FRANCHISE_NOTICE;
 
 export type EinvoiceSeller = {
   name: string; siren: string | null; siret: string | null;
@@ -90,7 +92,7 @@ export function generateUblInvoice(doc: EinvoiceDocument): string {
   if (doc.seller.siret && !/^\d{14}$/.test(doc.seller.siret)) throw new Error('SIRET vendeur invalide.');
   const typeCode = doc.typeCode || '380';
   const vatCategory = doc.vatRate > 0 ? 'S' : 'E';
-  if (vatCategory === 'E' && CENT(doc.vatAmount) !== 0) throw new Error('Catégorie E (franchise 293 B) avec TVA non nulle : régime TVA incohérent, émission refusée.');
+  if (vatCategory === 'E' && CENT(doc.vatAmount) !== 0) throw new Error('Catégorie E (franchise en base, art. L. 233-3 du CIBS) avec TVA non nulle : régime TVA incohérent, émission refusée.');
   const allowance = Math.max(0, CENT(doc.allowanceAmount || 0));
   const prepaid = Math.min(Math.max(0, CENT(doc.prepaidAmount || 0)), Math.max(0, CENT(doc.grossTotal)));
   const payable = CENT(doc.grossTotal) - prepaid;

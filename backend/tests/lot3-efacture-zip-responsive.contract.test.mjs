@@ -50,7 +50,7 @@ test('lignes e-facture : remise = AllowanceCharge, pas de refus ni ligne négati
   assert.equal(lines.reduce((s, l) => s + l.net, 0) - allowanceAmount, 120);
 });
 
-test('UBL franchise 293 B : ordre XSD, BT-151, adresse structurée, payable = TTC − payé', { skip: skipDist }, () => {
+test('UBL franchise art. L. 233-3 du CIBS : ordre XSD, BT-151, adresse structurée, payable = TTC − payé', { skip: skipDist }, () => {
   const d = doc();
   const xml = generateUblInvoice(d);
   assert.ok(xml.indexOf('<cac:TaxTotal>') < xml.indexOf('<cac:LegalMonetaryTotal>'));
@@ -59,7 +59,7 @@ test('UBL franchise 293 B : ordre XSD, BT-151, adresse structurée, payable = TT
   assert.equal((xml.match(/ClassifiedTaxCategory/g) || []).length, 4, 'BT-151 par ligne (ouverture+fermeture ×2)');
   assert.ok(xml.includes('<cbc:CityName>Challans</cbc:CityName>') && xml.includes('<cbc:PostalZone>85300</cbc:PostalZone>'));
   assert.ok(xml.includes('<cbc:CityName>Lyon</cbc:CityName>'));
-  assert.ok(xml.includes('293 B') && xml.includes('<cbc:PrepaidAmount currencyID="EUR">40.00</cbc:PrepaidAmount>'));
+  assert.ok(xml.includes('L. 233-3 du CIBS') && xml.includes('<cbc:PrepaidAmount currencyID="EUR">40.00</cbc:PrepaidAmount>'));
   assert.ok(xml.includes('<cbc:PayableAmount currencyID="EUR">110.00</cbc:PayableAmount>'));
   assert.ok(xml.includes('<cbc:IssueDate>2026-01-01</cbc:IssueDate>'), 'date Paris, pas UTC');
   assert.ok(!xml.includes('ActualDeliveryDate'), 'date de livraison non inventée');
@@ -71,7 +71,7 @@ test('UBL catégorie S : identifiant TVA vendeur BT-31 dérivé du SIREN', { ski
   const xml = generateUblInvoice(d);
   assert.ok(xml.includes(`<cbc:CompanyID>${frenchVatId('123456789')}</cbc:CompanyID>`));
   if (validate) assert.deepEqual(validate.validateUbl(xml, expected(d)).issues, []);
-  assert.throws(() => generateUblInvoice(doc({ vatAmount: 10 })), /293 B/, 'E avec TVA refusée');
+  assert.throws(() => generateUblInvoice(doc({ vatAmount: 10 })), /L\. 233-3/, 'E avec TVA refusée');
 });
 
 test('CII : devise, ordre produit, adresse, DuePayable = TTC − payé', { skip: skipDist }, () => {

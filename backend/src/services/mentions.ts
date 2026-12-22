@@ -12,6 +12,23 @@ const GOODS = ['smartphone-repair', 'computer-repair', 'plumbing', 'electrical',
 const WORKS = ['plumbing', 'electrical', 'building', 'auto'];
 const CONSUMER = ['smartphone-repair', 'computer-repair', 'plumbing', 'electrical', 'auto', 'building', 'beauty', 'cleaning'];
 export const VAT_FRANCHISE_NOTICE = 'TVA non applicable, art. L. 233-3 du CIBS';
+
+/**
+ * Garde de normalisation : un texte libre saisi ou un modèle personnalisé contenant
+ * encore l'ancienne mention en dur (référence à l'ancien article du CGI, variantes
+ * art./article, avec ou sans point final) est rendu avec la mention en
+ * vigueur. Ne réécrit que cette mention exacte : une citation juridique volontaire
+ * de l'ancien article sans la formulation « non applicable » n'est pas touchée.
+ * Les documents déjà émis ne sont pas régénérés par cette garde (cache inchangé).
+ */
+const OLD_VAT_NOTICE_RE = /TVA non applicable\s*[,\u2014-]\s*(?:article|art\.)\s*293\s*B\s+du\s+CGI(\.)?/gi;
+const OLD_VAT_NOTICE_BARE_RE = /(?<!TVA )non applicable\s*[,\u2014-]\s*(?:article|art\.)\s*293\s*B\s+du\s+CGI(\.)?/gi;
+export function normalizeVatNotice(text: string): string {
+  if (!text) return text;
+  return text
+    .replace(OLD_VAT_NOTICE_RE, (_m, dot) => VAT_FRANCHISE_NOTICE + (dot || ''))
+    .replace(OLD_VAT_NOTICE_BARE_RE, (_m, dot) => 'non applicable, art. L. 233-3 du CIBS' + (dot || ''));
+}
 export const DEFAULT_PAYMENT_TERMS = 'Paiement à réception de facture. Escompte pour paiement anticipé : néant. En cas de retard : pénalités au taux de trois fois le taux d’intérêt légal. Indemnité forfaitaire de recouvrement de 40 € : applicable uniquement aux retards de paiement entre professionnels (clients professionnels).';
 
 export interface MentionCtx {
@@ -61,7 +78,7 @@ export function computeMentions(c: MentionCtx): Mention[] {
   const med = (c.activity.mediator_info || '').trim();
   if (med) push('mediator', med, 'provided', undefined, /médiat/i);
   else if (CONSUMER.includes(c.profileCode)) out.push({ key: 'mediator', text: '', source: 'needs_confirmation', note: 'Médiateur de la consommation non renseigné : obligatoire pour les clients particuliers, à saisir.' });
-  const notes = (c.activity.legal_notes || '').trim();
+  const notes = normalizeVatNotice((c.activity.legal_notes || '').trim());
   if (notes) push('notes', notes, 'provided');
   return out;
 }

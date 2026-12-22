@@ -117,7 +117,7 @@ export const CONTRIBUTION_RATES_2026 = {
   specific: { social: null as number | null, cfp: null as number | null, regime: 'Micro-social · activité à règles spécifiques (à confirmer)', cfpLabel: 'à confirmer' },
 } as const;
 
-/** Seuils de franchise en base de TVA 2026 (art. 293 B du CGI).
+/** Seuils de franchise en base de TVA 2026 (art. L. 233-3 du CIBS).
  * Vente de marchandises : 85 000 € (seuil majoré 93 500 €) ;
  * Prestations de services : 37 500 € (seuil majoré 41 250 €).
  * Le régime micro-social N'IMPLIQUE PAS la franchise : elle se constate sur le chiffre d'affaires
@@ -201,6 +201,9 @@ export function detectContributionPresets(legalForm:string, profileCode:string, 
       contributions.push({name:'Cotisations sociales micro-social',rate:rates.social,basis:'chiffre d’affaires HT',mandatory:true,variable:false,source:'URSSAF · barème 2026'});
       cfpRate=rates.cfp;
       contributions.push({name:'Contribution à la formation professionnelle',rate:rates.cfp,basis:'chiffre d’affaires',mandatory:true,variable:false,source:`URSSAF · ${rates.cfpLabel} · barème 2026`});
+      // Taxe pour frais de chambre de métiers (artisan BIC) : 0,48 % des prestations.
+      // Total artisan : 21,2 + 0,3 + 0,48 = 21,98 %.
+      if(key==='services_bic_artisan')contributions.push({name:'Taxe CMA',rate:0.48,basis:'chiffre d’affaires HT',mandatory:true,variable:false,source:'Chambre de métiers · barème 2026'});
     } else {
       // Activité à règles spécifiques : aucun faux taux fixe — cotisations présentes mais variables.
       contributions.push({name:'Cotisations sociales micro-social',rate:null,basis:'chiffre d’affaires HT',mandatory:true,variable:true,source:'URSSAF / MSA · régime spécifique à confirmer'});

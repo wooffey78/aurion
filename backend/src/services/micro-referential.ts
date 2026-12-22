@@ -25,6 +25,8 @@ export interface MicroRate {
   label: string;
   socialRate: number;
   cfpRate: number;
+  /** Taxe chambre de métiers (artisan BIC services : 0,48 %) — distincte du micro-social et de la CFP. */
+  cmaRate?: number;
   /** Taux du versement libératoire (impôt sur le revenu forfaitaire) — distinct des cotisations. */
   taxRate: number;
   basis: string;
@@ -63,7 +65,7 @@ export const BUILTIN_REFERENTIAL_2026: MicroReferentialVersion = {
   verifiedOn: '2026-11-14',
   rates: [
     { category: 'vente_bic', label: MICRO_CATEGORIES.vente_bic, socialRate: 12.3, cfpRate: 0.1, taxRate: 1.0, basis: 'chiffre d’affaires HT' },
-    { category: 'services_bic', label: MICRO_CATEGORIES.services_bic, socialRate: 21.2, cfpRate: 0.3, taxRate: 1.7, basis: 'chiffre d’affaires HT' },
+    { category: 'services_bic', label: MICRO_CATEGORIES.services_bic, socialRate: 21.2, cfpRate: 0.3, cmaRate: 0.48, taxRate: 1.7, basis: 'chiffre d’affaires HT' },
     { category: 'services_bnc', label: MICRO_CATEGORIES.services_bnc, socialRate: 25.6, cfpRate: 0.2, taxRate: 2.2, basis: 'chiffre d’affaires HT' },
     { category: 'services_bnc_cipav', label: MICRO_CATEGORIES.services_bnc_cipav, socialRate: 23.2, cfpRate: 0.2, taxRate: 2.2, basis: 'chiffre d’affaires HT' },
     { category: 'specific', label: MICRO_CATEGORIES.specific, socialRate: 21.2, cfpRate: 0.3, taxRate: 1.7, basis: 'chiffre d’affaires HT · taux indicatif, à confirmer' },
@@ -107,6 +109,9 @@ const iso = (d: unknown) => d instanceof Date ? d.toISOString().slice(0, 10) : S
         label: String(r.label),
         socialRate: num(r.social_rate),
         cfpRate: num(r.cfp_rate),
+        // La table micro_rates ne porte pas la taxe CMA : valeur du référentiel 2026
+        // pour les prestations artisanales BIC (21,2 + 0,3 + 0,48 = 21,98 %).
+        cmaRate: CATEGORY_OF(String(r.category)) === 'services_bic' ? 0.48 : 0,
         taxRate: r.tax_rate === null || r.tax_rate === undefined ? 0 : num(r.tax_rate),
         basis: String(r.basis),
       })),
@@ -147,8 +152,11 @@ export interface CategorySplitRow {
   caHt: number;
   socialRate: number;
   cfpRate: number;
+  /** Taxe chambre de métiers (artisan BIC services : 0,48 %) — distincte du micro-social et de la CFP. */
+  cmaRate?: number;
   socialAmount: number;
   cfpAmount: number;
+  cmaAmount: number;
   contributionsTotal: number;
   taxRate: number;
   /** Versement libératoire (impôt) — JAMAIS inclus dans contributionsTotal ni dans les cotisations. */
@@ -163,6 +171,7 @@ export interface CategorySplitResult {
   caHt: number;
   socialTotal: number;
   cfpTotal: number;
+  cmaTotal: number;
   contributionsTotal: number;
   taxTotal: number;
   unassignedHt: number;
@@ -181,7 +190,7 @@ export function splitByCategory(lines: SplitLine[], docCategory: string | null |
   const emptyRow = (category: MicroCategoryCode | 'unassigned'): CategorySplitRow => ({
     category,
     label: category === 'unassigned' ? 'Non renseigné (à affecter)' : (MICRO_CATEGORIES[category] || category),
-    caHt: 0, socialRate: 0, cfpRate: 0, socialAmount: 0, cfpAmount: 0, contributionsTotal: 0, taxRate: 0, taxAmount: 0,
+    caHt: 0, socialRate: 0, cfpRate: 0, cmaRate: 0, socialAmount: 0, cfpAmount: 0, cmaAmount: 0, contributionsTotal: 0, taxRate: 0, taxAmount: 0,
   });
   let caHt = 0, unassignedHt = 0;
   for (const line of Array.isArray(lines) ? lines : []) {
@@ -198,25 +207,28 @@ export function splitByCategory(lines: SplitLine[], docCategory: string | null |
   for (const row of rows.values()) {
     if (version && row.category !== 'unassigned') {
       const r = rateFor(version, row.category);
-      row.socialRate = r.socialRate; row.cfpRate = r.cfpRate; row.taxRate = r.taxRate;
+      row.socialRate = r.socialRate; row.cfpRate = r.cfpRate; row.cmaRate = r.cmaRate || 0; row.taxRate = r.taxRate;
       row.socialAmount = Math.round(row.caHt * r.socialRate) / 100;
       row.cfpAmount = Math.round(row.caHt * r.cfpRate) / 100;
-      row.contributionsTotal = Math.round((row.socialAmount + row.cfpAmount) * 100) / 100;
+      row.cmaAmount = Math.round(row.caHt * row.cmaRate) / 100;
+      row.contributionsTotal = Math.round((row.socialAmount + row.cfpAmount + row.cmaAmount) * 100) / 100;
       row.taxAmount = Math.round(row.caHt * r.taxRate) / 100;
     }
   }
   const socialTotal = rows.size ? [...rows.values()].reduce((t, r) => t + r.socialAmount, 0) : 0;
   const cfpTotal = rows.size ? [...rows.values()].reduce((t, r) => t + r.cfpAmount, 0) : 0;
+  const cmaTotal = rows.size ? [...rows.values()].reduce((t, r) => t + r.cmaAmount, 0) : 0;
   const taxTotal = rows.size ? [...rows.values()].reduce((t, r) => t + r.taxAmount, 0) : 0;
   return {
     version: version?.version || null,
     effectiveFrom: version?.effectiveFrom || null,
     source: version?.source || null,
-    rows: [...rows.values()].map(r => ({ ...r, socialAmount: Math.round(r.socialAmount * 100) / 100, cfpAmount: Math.round(r.cfpAmount * 100) / 100, contributionsTotal: Math.round(r.contributionsTotal * 100) / 100, taxAmount: Math.round(r.taxAmount * 100) / 100, caHt: Math.round(r.caHt * 100) / 100 })),
+    rows: [...rows.values()].map(r => ({ ...r, socialAmount: Math.round(r.socialAmount * 100) / 100, cfpAmount: Math.round(r.cfpAmount * 100) / 100, cmaAmount: Math.round(r.cmaAmount * 100) / 100, contributionsTotal: Math.round(r.contributionsTotal * 100) / 100, taxAmount: Math.round(r.taxAmount * 100) / 100, caHt: Math.round(r.caHt * 100) / 100 })),
     caHt: Math.round(caHt * 100) / 100,
     socialTotal: Math.round(socialTotal * 100) / 100,
     cfpTotal: Math.round(cfpTotal * 100) / 100,
-    contributionsTotal: Math.round((socialTotal + cfpTotal) * 100) / 100,
+    cmaTotal: Math.round(cmaTotal * 100) / 100,
+    contributionsTotal: Math.round((socialTotal + cfpTotal + cmaTotal) * 100) / 100,
     taxTotal: Math.round(taxTotal * 100) / 100,
     unassignedHt: Math.round(unassignedHt * 100) / 100,
     warnings: [
@@ -362,7 +374,7 @@ async function collectedCategoryAccounting(
 function mergeParts(parts: CategorySplitResult[]): CategorySplitResult {
   const total: CategorySplitResult = {
     version: parts[0]?.version || null, effectiveFrom: parts[0]?.effectiveFrom || null, source: parts[0]?.source || null,
-    rows: [], caHt: 0, socialTotal: 0, cfpTotal: 0, contributionsTotal: 0, taxTotal: 0, unassignedHt: 0,
+    rows: [], caHt: 0, socialTotal: 0, cfpTotal: 0, cmaTotal: 0, contributionsTotal: 0, taxTotal: 0, unassignedHt: 0,
     warnings: [...new Set(parts.flatMap(x => x.warnings))],
   };
   const byCat = new Map<string, CategorySplitRow>();
@@ -371,15 +383,17 @@ function mergeParts(parts: CategorySplitResult[]): CategorySplitResult {
     total.caHt = round(total.caHt + part.caHt);
     total.socialTotal = round(total.socialTotal + part.socialTotal);
     total.cfpTotal = round(total.cfpTotal + part.cfpTotal);
+    total.cmaTotal = round((total.cmaTotal||0) + (part.cmaTotal||0));
     total.contributionsTotal = round(total.contributionsTotal + part.contributionsTotal);
     total.taxTotal = round(total.taxTotal + part.taxTotal);
     total.unassignedHt = round(total.unassignedHt + part.unassignedHt);
     for (const row of part.rows) {
-      if (!byCat.has(row.category)) byCat.set(row.category, { ...row, caHt: 0, socialAmount: 0, cfpAmount: 0, contributionsTotal: 0, taxAmount: 0 });
+      if (!byCat.has(row.category)) byCat.set(row.category, { ...row, caHt: 0, socialAmount: 0, cfpAmount: 0, cmaAmount: 0, contributionsTotal: 0, taxAmount: 0 });
       const cur = byCat.get(row.category)!;
       cur.caHt = round(cur.caHt + row.caHt);
       cur.socialAmount = round(cur.socialAmount + row.socialAmount);
       cur.cfpAmount = round(cur.cfpAmount + row.cfpAmount);
+      cur.cmaAmount = round((cur.cmaAmount||0) + (row.cmaAmount||0));
       cur.contributionsTotal = round(cur.contributionsTotal + row.contributionsTotal);
       cur.taxAmount = round(cur.taxAmount + row.taxAmount);
     }

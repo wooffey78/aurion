@@ -65,7 +65,7 @@ export function internalMileageCost(doc: {
 
 export interface PurchaseVatTreatment {
   rate: number | null;
-  /** TVA d'achat = charge définitive (franchise 293 B : jamais déductible). */
+  /** TVA d'achat = charge définitive (franchise en base : jamais déductible). */
   definitive: number;
   /** TVA d'achat déductible (assujetti uniquement). */
   deductible: number;
@@ -75,7 +75,7 @@ export interface PurchaseVatTreatment {
 
 /**
  * TVA d'achat selon le régime de vente du document.
- * - Franchise (taux de vente 0, art. 293 B) : la TVA fournisseur est un coût définitif,
+ * - Franchise (taux de vente 0, art. L. 233-3 du CIBS) : la TVA fournisseur est un coût définitif,
  *   inclus dans les coûts ; elle n'est JAMAIS « déductible ». Avant, purchase_vat_rate
  *   absent retombait sur vat_rate=0 et la TVA d'achat disparaissait des coûts.
  * - Taux d'achat inconnu en franchise : montant 0 mais ALERTE explicite (pas de zéro
@@ -99,7 +99,7 @@ export function purchaseVatTreatment(input: {
       return {
         rate: null, definitive: 0, deductible: 0,
         warning: base > 0
-          ? 'TVA d’achat non renseignée en franchise en base (293 B) : elle est une charge définitive et manque aux coûts. Renseignez le taux fournisseur (ex. 20 %).'
+          ? 'TVA d’achat non renseignée en franchise en base (art. L. 233-3 du CIBS) : elle est une charge définitive et manque aux coûts. Renseignez le taux fournisseur (ex. 20 %).'
           : null,
       };
     }

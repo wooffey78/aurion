@@ -158,7 +158,7 @@ Règles de traitement :
 |---|---|
 | `services/electronic-invoice-ubl.ts` | Génération **UBL 2.1 Invoice** (CIUS EN 16931), déterministe |
 | `services/electronic-invoice-cii.ts` | Génération **CII D16B** (profil Factur-X « BASIC »), XML autonome |
-| `services/electronic-invoice-validate.ts` | Validation interne avant archivage : XML bien formé (XMLValidator), règles arithmétiques EN 16931 (BR-CO-10/11/13/14/15/16/17), catégorie E + motif art. 293 B, présence des mentions |
+| `services/electronic-invoice-validate.ts` | Validation interne avant archivage : XML bien formé (XMLValidator), règles arithmétiques EN 16931 (BR-CO-10/11/13/14/15/16/17), catégorie E + motif art. L. 233-3 du CIBS, présence des mentions |
 | `services/electronic-outgoing.ts` | Cycle de vie : préparation idempotente, transmission signée, accusés, reprises, journal |
 | `services/pa/outgoing/*` | Adaptateur d'émission (`PaOutgoingAdapter`) + contrat générique sortant |
 | `routes/pa-outgoing.ts` | Routes authentifiées : configuration du point d'entrée, préparation, transmission, consultation, téléchargement des documents et accusés |

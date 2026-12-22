@@ -152,7 +152,7 @@ export function deriveAutomaticForecastAssumptions(documents = [], activity = {}
         : 'Aucun document récent permettant d’estimer les coûts directs.',
       fixedCostsNote: 'Aucune charge fixe récurrente structurée n’est enregistrée pour cette activité : 0 € retenu plutôt qu’un montant inventé.',
       reserveNote: reserveSource,
-      purchaseVatWarning: purchaseVatUnknown ? 'TVA d’achat non renseignée en franchise en base (293 B) : charge définitive absente des coûts prévisionnels. Renseignez le taux fournisseur (ex. 20 %).' : null,
+      purchaseVatWarning: purchaseVatUnknown ? 'TVA d’achat non renseignée en franchise en base (art. L. 233-3 du CIBS) : charge définitive absente des coûts prévisionnels. Renseignez le taux fournisseur (ex. 20 %).' : null,
     },
   };
 }
