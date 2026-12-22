@@ -83,6 +83,10 @@ test('P0-11 — aucune TVA à 20 % inventée ; franchise en base (art. L. 233-3 
     assert.doesNotMatch(source, /article 293 B du CGI/);
   }
   assert.doesNotMatch(mentions, /293 B/);
+  // La garde de normalisation reconnaît l'ancienne mention pour la réécrire :
+  // seul son motif de reconnaissance la vise, elle n'est émise nulle part.
+  assert.match(mentions, /OLD_VAT_NOTICE_RE/);
+  assert.match(mentions, /export function normalizeVatNotice/);
   assert.doesNotMatch(pdf, /TVA 20 %/);
   assert.match(pdf, /vatRate>0\?/);
 });

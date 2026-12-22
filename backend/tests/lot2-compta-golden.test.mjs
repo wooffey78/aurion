@@ -30,14 +30,15 @@ test('source unique encaissé : union paiements + payées sans ligne, factures n
   assert.doesNotMatch(src('../src/services/accounting-export.ts'), /from invoice_payments p join quotes/);
 });
 
-test('franchise 293 B : TVA achat définitive incluse, inconnue = alerte, jamais déductible', () => {
+test('franchise en base (art. L. 233-3 du CIBS) : TVA achat définitive incluse, inconnue = alerte, jamais déductible', () => {
   // Pièce 100 € HT + livraison 8 €, TVA fournisseur 20 % => 21,60 € de charge définitive.
   assert.deepEqual(
     purchaseVatTreatment({ vatRate: 0, purchaseVatMode: 'auto', purchaseVatRate: 20, partCost: 100, shippingCost: 8 }),
     { rate: 20, definitive: 21.6, deductible: 0, warning: null });
   const unknown = purchaseVatTreatment({ vatRate: 0, purchaseVatMode: 'auto', purchaseVatRate: null, partCost: 100, shippingCost: 8 });
   assert.equal(unknown.definitive, 0);
-  assert.match(unknown.warning, /293 B/);
+  assert.match(unknown.warning, /art\. L\. 233-3 du CIBS/);
+  assert.doesNotMatch(unknown.warning, /293 B/);
   // Assujetti 20 % : déductible, pas définitive.
   assert.deepEqual(
     purchaseVatTreatment({ vatRate: 20, purchaseVatMode: 'auto', purchaseVatRate: null, partCost: 100, shippingCost: 0 }),
