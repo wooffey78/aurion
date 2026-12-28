@@ -327,12 +327,16 @@ export function quotaSnapshot(row: any) {
   };
 }
 
+function connectionUsable(row: any): boolean {
+  return Boolean(row && row.status === 'connected' && (row.refresh_token_enc || (row.access_token_enc && row.expires_at && new Date(row.expires_at).getTime() > Date.now())));
+}
+
 export async function cloudStatus(organizationId: string) {
   const row = await connectionRow(organizationId);
   const counts = (await query(`select count(*) filter (where status in ('pending','syncing'))::int pending, count(*) filter (where status='error')::int errors, count(*) filter (where status='conflict')::int conflicts, count(*) filter (where status='synced')::int synced from cloud_documents where organization_id=$1`, [organizationId])).rows[0] || {};
   // État réel : une ligne « connected » sans autorisation utilisable (renouvellement absent et accès expiré/absent)
   // n'est pas une connexion active ; l'UI doit demander une reconnexion, pas afficher « synchronisé ».
-  const usable = row && row.status === 'connected' && (row.refresh_token_enc || (row.access_token_enc && row.expires_at && new Date(row.expires_at).getTime() > Date.now()));
+  const usable = connectionUsable(row);
   const status = !row ? 'not_connected' : row.status === 'connected' && !usable ? 'connection_required' : row.status;
   return {
     provider: row?.provider || null, providerLabel: row ? 'Google Drive' : null,
