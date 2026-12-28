@@ -102,7 +102,7 @@ export async function bootstrapBusinessProfile(organizationId: string, actorUser
        on conflict(organization_id,code) do update set
          name=excluded.name,
          description=excluded.description,
-         urssaf_rate=excluded.urssaf_rate,
+         -- Preserve an explicitly stored rate; migration 135 repairs only the exact legacy seed signature.\n         urssaf_rate=coalesce(activities.urssaf_rate,excluded.urssaf_rate),
          vat_rate=0,
          vat_regime='franchise',
          social_regime=coalesce(nullif(activities.social_regime,''),'micro'),
