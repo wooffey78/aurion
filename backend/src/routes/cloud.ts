@@ -38,12 +38,8 @@ export async function cloudRoutes(app: FastifyInstance) {
       await withTenant(String(s.organization_id), () => cloudAudit(s.organization_id, s.user_id, 'cloud_consent_refused', { reason: String(q.error).slice(0, 40) }));
       return callbackPage(reply, 'Autorisation refusée', 'Vous n’avez pas autorisé Aurion à enregistrer ses documents dans Google Drive. Rien n’a été modifié ; vous pourrez connecter le cloud plus tard dans Paramètres → Stockage.', false, s.return_path);
     }
-    let transaction: any = null; try { transaction = JSON.parse(String((r as any).cookies?.aurion_cloud_oauth || '')); } catch { transaction = null; }
-    reply.clearCookie('aurion_cloud_oauth', { path: '/cloud/google/callback' });
-    if (!q.code) return callbackPage(reply, 'Autorisation refusée', 'Aucun code d’autorisation reçu. Rien n’a été modifié ; relancez la connexion du cloud depuis Aurion.', false, s.return_path);
-    if (!transaction?.codeVerifier || transaction.state !== state) return callbackPage(reply, 'Lien invalide', 'La vérification de sécurité de la connexion a échoué. Relancez la connexion du cloud depuis Aurion.', false, s.return_path);
     try {
-      const tokens = await exchangeCode(String(q.code || ''), transaction.codeVerifier);
+      const tokens = await exchangeCode(String(q.code || ''));
       // RLS 074 : l'organisation provient du state à usage unique ; toute la finalisation
       // (jetons, arborescence, quota) s'exécute dans son contexte tenant exact.
       await withTenant(String(s.organization_id), async () => {
@@ -66,17 +62,14 @@ export async function cloudRoutes(app: FastifyInstance) {
 
     priv.get('/cloud/google/start', { config: { rateLimit: { max: 10, timeWindow: '10 minutes' } } }, async (r, reply) => {
       const setup = driveSetupStatus();
-      if (!setup.configured) return reply.code(503).send({ error: 'CLOUD_NOT_CONFIGURED', state: 'not_configured', message: 'La connexion à Google Drive n’est pas encore activée sur ce serveur Aurion. Contactez l’administrateur du serveur.' });
+      if (!setup.configured) return reply.code(503).send({ error: 'CLOUD_NOT_CONFIGURED', message: 'La connexion à Google Drive n’est pas encore configurée sur ce serveur Aurion.', missingConfiguration: setup.missingConfiguration });
       const ret = String((r.query as any)?.returnTo || '/dashboard');
       const returnPath = ['/dashboard', '/onboarding'].includes(ret) ? ret : '/dashboard';
       const state = crypto.randomBytes(32).toString('base64url');
-      const codeVerifier = crypto.randomBytes(48).toString('base64url');
-      const codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
       await query(`delete from cloud_oauth_states where expires_at<now()`);
       await query(`insert into cloud_oauth_states(state,organization_id,user_id,return_path,expires_at) values($1,$2,$3,$4,now()+interval '10 minutes')`, [state, r.auth!.organizationId, r.auth!.userId, returnPath]);
-      reply.setCookie('aurion_cloud_oauth', JSON.stringify({ state, codeVerifier }), { httpOnly: true, secure: config.COOKIE_SECURE, sameSite: 'lax', path: '/cloud/google/callback', maxAge: 600 });
       const email = (await query('select email from users where id=$1', [r.auth!.userId])).rows[0]?.email;
-      return { url: authorizationUrl(state, email, codeChallenge) };
+      return { url: authorizationUrl(state, email) };
     });
 
     priv.delete('/cloud/connection', async r => disconnect(r.auth!.organizationId, r.auth!.userId));

@@ -9,33 +9,13 @@ import { signatureForEmail, emailBodyHtml } from '../services/signature.js';
 import { renderDocument } from '../services/document-renderer.js';
 import { readPrivateObject } from '../services/storage.js';
 import { createInvoiceWarranty } from '../services/warranty.js';
-import { config } from '../config.js';
 
 export async function integrationRoutes(app:FastifyInstance){
   app.get('/integrations/google/status',{preHandler:app.requireAuth},async r=>{return {...await validateGoogleConnection(r.auth!.organizationId),...googleOAuthSetupStatus(),calendarId:process.env.GOOGLE_CALENDAR_ID||'primary'}});
-  app.get('/integrations/google/callback',{config:{rateLimit:{max:20,timeWindow:'10 minutes'}}},async(r,reply)=>{
-    const page=(title:string,message:string,ok:boolean)=>reply.code(ok?200:400).type('text/html; charset=utf-8').header('Cache-Control','no-store').send(`<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Aurion — ${title}</title><body><main><h1>Aurion</h1><h2>${title}</h2><p>${message}</p></main></body></html>`);
-    const clear=()=>reply.clearCookie('aurion_google_oauth',{path:'/integrations/google/callback'});
-    const q:any=r.query||{};const state=String(q.state||'');
-    if(!/^[A-Za-z0-9_-]{32,120}$/.test(state)){clear();return page('Lien invalide','Ce lien de connexion n’est pas valide. Relancez la connexion Google depuis Aurion.',false)}
-    // State à usage unique consommé atomiquement AVANT l'échange du code : un rejeu/concurrent ne peut pas réutiliser le lien.
-    const s=await query('delete from google_oauth_states where state=$1 and expires_at>now() returning organization_id',[state]);
-    if(!s.rowCount){clear();return page('Lien expiré','Ce lien de connexion a expiré ou a déjà été utilisé. Relancez la connexion Google depuis Aurion.',false)}
-    let transaction:any=null;try{transaction=JSON.parse(String((r as any).cookies?.aurion_google_oauth||''))}catch{transaction=null}
-    clear();
-    if(q.error||!q.code)return page('Autorisation refusée','Vous n’avez pas autorisé Aurion à accéder à Gmail et Google Agenda. Rien n’a été modifié.',false);
-    if(!transaction?.codeVerifier||transaction.state!==state)return page('Lien invalide','La vérification de sécurité de la connexion a échoué. Relancez la connexion Google depuis Aurion.',false);
-    try{
-      const client=await (await import('../services/google.js')).oauthClient();
-      const {tokens}=await client.getToken({code:String(q.code),codeVerifier:transaction.codeVerifier});
-      // RLS 074 : l'organisation provient du state à usage unique ; l'écriture des jetons s'exécute dans son contexte tenant.
-      await withTenant(String(s.rows[0].organization_id),()=>saveTokens(s.rows[0].organization_id,tokens));
-      return page('Google connecté à Aurion.','Vous pouvez fermer cette fenêtre.',true);
-    }catch(error:any){
-      r.log.warn({code:String(error?.message||'').startsWith('GOOGLE_SCOPE')?'GOOGLE_SCOPE_REFUSED':'GOOGLE_CALLBACK_FAILED'},'google oauth callback failed');
-      return page('Connexion impossible',String(error?.message||'').startsWith('GOOGLE_SCOPE')?'L’autorisation accordée ne couvre pas Gmail et Google Agenda. Reconnectez en acceptant les deux accès.':'La connexion n’a pas pu être finalisée. Réessayez depuis Aurion.',false);
-    }
-  });
+  app.get('/integrations/google/start',{preHandler:app.requireAuth},async(r,reply)=>{const setup=googleOAuthSetupStatus();if(!setup.configured)return reply.code(503).send({error:'GOOGLE_OAUTH_NOT_CONFIGURED',message:'La connexion Google nécessite les identifiants OAuth, l’URL de retour et une clé de chiffrement des jetons.',missingConfiguration:setup.missingConfiguration});const state=crypto.randomBytes(32).toString('base64url');await query('insert into google_oauth_states(state,organization_id,expires_at) values($1,$2,now()+interval \'10 minutes\')',[state,r.auth!.organizationId]);return {configured:true,url:await authorizationUrl(state)}});
+  app.get('/integrations/google/callback',async(r,reply)=>{const q:any=r.query;const s=await query('select organization_id from google_oauth_states where state=$1 and expires_at>now()',[q.state]);if(!s.rowCount)return reply.code(400).send('Lien Google expiré.');const client=await (await import('../services/google.js')).oauthClient();const {tokens}=await client.getToken(String(q.code));
+    // RLS 074 : l'organisation provient du state à usage unique ; l'écriture des jetons s'exécute dans son contexte tenant.
+    await withTenant(String(s.rows[0].organization_id),()=>saveTokens(s.rows[0].organization_id,tokens));await query('delete from google_oauth_states where state=$1',[q.state]);return reply.type('text/html; charset=utf-8').send('<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Aurion</title><body><main><h1>Aurion</h1><h2>Google connecté à Aurion.</h2><p>Vous pouvez fermer cette fenêtre.</p></main></body></html>')});
   app.delete('/integrations/google',{preHandler:app.requireAuth},async r=>{await query('delete from google_connections where organization_id=$1',[r.auth!.organizationId]);return {ok:true}});
   app.post('/communications/email/document',{preHandler:app.requireAuth},async(r,reply)=>{
     const b:any=r.body;
