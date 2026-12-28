@@ -2,7 +2,7 @@
 // §13 : diff champ par champ avant/après, statuts nouveau/identique/modifié/doublon,
 // sauvegarde avant écrasement, confirmation explicite dédiée, validation schéma/version,
 // aucun code exécutable, transaction atomique (aucun import partiel committé).
-// §14 : statut du modèle explicite (fidèle / fallback natif signalé / natif), provenance
+// §14 : statut du modèle explicite (fidèle ou substitution signalée) (fidèle / fallback natif signalé / natif), provenance
 // par format, aperçu texte en plus de l'image, PDF de contrôle.
 import test from 'node:test';
 import assert from 'node:assert/strict';
