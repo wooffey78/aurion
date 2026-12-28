@@ -42,7 +42,7 @@ export async function loadSignature(orgId: string, activityId?: string | null): 
 export async function saveSignature(orgId: string, f: SignatureFields) {
   const normalized: SignatureFields = {
     enabled: f.enabled !== false, firstName:clean(f.firstName), lastName:clean(f.lastName), jobTitle:clean(f.jobTitle),
-    company:clean(f.company), phone:clean(f.phone), website:clean(f.website), address:clean(f.address), extra:clean(f.extra),
+    company:clean(f.company), phone:clean(f.phone), website:clean(f.website), address:clean(f.address), extra:clean(f.extra), publicEmail:clean(f.publicEmail),
     includeQuotes:f.includeQuotes !== false, includeInvoices:f.includeInvoices !== false, includeProfessional:f.includeProfessional !== false,
   };
   const company = await companyDisplayName(orgId);
