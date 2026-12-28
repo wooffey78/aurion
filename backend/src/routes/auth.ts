@@ -162,15 +162,16 @@ async function googleLoginClient(){
   app.get('/auth/google/start', { config: { rateLimit: { max: 8, timeWindow: '15 minutes' } } }, async (request, reply) => {
     if (!googleLoginConfigured()) return reply.code(503).send({ error: 'GOOGLE_LOGIN_NOT_CONFIGURED', message: 'La connexion Google n’est pas configurée.' });
     const state=crypto.randomBytes(32).toString('base64url');
+    const nonce=crypto.randomBytes(32).toString('base64url');
     const codeVerifier=crypto.randomBytes(48).toString('base64url');
     const codeChallenge=crypto.createHash('sha256').update(codeVerifier).digest('base64url');
-    reply.setCookie('aurion_google_login', JSON.stringify({state,codeVerifier}), {
+    reply.setCookie('aurion_google_login', JSON.stringify({state,nonce,codeVerifier}), {
       httpOnly:true, secure:config.COOKIE_SECURE, sameSite:'lax', path:'/auth/google/callback', maxAge:600
     });
     try {
       const oauth=await googleLoginClient();
       const url=oauth.generateAuthUrl({
-        access_type:'online', prompt:'select_account', state,
+        access_type:'online', prompt:'select_account', state, nonce,
         scope:['openid','email','profile'], code_challenge:codeChallenge, code_challenge_method:CodeChallengeMethod.S256
       });
       return reply.redirect(url);
@@ -188,7 +189,7 @@ async function googleLoginClient(){
     try { transaction=saved?JSON.parse(saved):null; } catch { transaction=null; }
     const queryArgs=request.query as any;
     const state=String(queryArgs?.state||''),code=String(queryArgs?.code||'');
-    if(!transaction?.state||!transaction?.codeVerifier||!state||!code||state!==transaction.state||String(queryArgs?.error||''))return fail();
+    if(!transaction?.state||!transaction?.nonce||!transaction?.codeVerifier||!state||!code||state!==transaction.state||String(queryArgs?.error||''))return fail();
     try {
       const oauth=await googleLoginClient();
       const tokenResult=await oauth.getToken({code,codeVerifier:transaction.codeVerifier});
@@ -196,7 +197,7 @@ async function googleLoginClient(){
       if(!idToken)return fail();
       const ticket=await oauth.verifyIdToken({idToken,audience:config.GOOGLE_CLIENT_ID});
       const identity=ticket.getPayload();
-      if(!identity?.sub||!identity.email||identity.email_verified!==true)return fail();
+      if(!identity?.sub||!identity.email||identity.email_verified!==true||identity.nonce!==transaction.nonce)return fail();
       const rows=await query<{id:string,email:string,session_version:number,organization_id:string,role:string,membership_count:number,matching_accounts:number}>(
         `with matched_users as (
            select u.id,u.email,u.session_version,count(*) over()::int as matching_accounts
