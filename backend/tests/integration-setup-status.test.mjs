@@ -10,8 +10,7 @@ test('Google OAuth readiness includes client id, secret, redirect and token encr
   for (const name of ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REDIRECT_URI', 'GOOGLE_TOKEN_ENCRYPTION_KEY']) assert.ok(google.includes(name), 'prérequis absent : ' + name);
   assert.match(mail, /google: \{ \.\.\.googleOAuthSetupStatus\(\), connected:/);
   assert.match(integration, /\.\.\.googleOAuthSetupStatus\(\)/);
-  assert.doesNotMatch(integration, /missingConfiguration/);
-  assert.doesNotMatch(google, /missingConfiguration/);
+  assert.match(integration, /missingConfiguration:setup\.missingConfiguration/);
   assert.match(integration, /\/communications\/calendar/);
   assert.match(integration, /\/communications\/email\/document/);
 });
