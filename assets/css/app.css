@@ -1456,3 +1456,17 @@ body.keyboard-open .toast-region{display:grid;bottom:calc(var(--aurion-keyboard-
   .modal{max-height:100dvh}
   .toast-region{max-height:calc(100dvh - 24px)}
 }
+
+/* Lot 5 (point 16) — responsive : libellés d'onglets jamais tronqués, tableau
+   prévisionnel lisible à 320 px, pied de page et version qui se replient. */
+.settings-nav button{white-space:normal;overflow-wrap:anywhere;line-height:1.25}
+.app-footer-version{color:var(--muted);font-variant-numeric:tabular-nums}
+.forecast-table-wrap{max-width:100%}
+@media(max-width:480px){
+  .settings-nav{grid-template-columns:1fr 1fr}
+  .forecast-table th,.forecast-table td{white-space:normal;overflow-wrap:anywhere;padding:8px}
+  .app-footer-inner{gap:6px 12px}
+  .button-row{flex-wrap:wrap}
+  .button-row .btn{flex:1 1 auto}
+}
+@media(max-width:360px){.settings-nav{grid-template-columns:1fr}}

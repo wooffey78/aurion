@@ -14,19 +14,34 @@ export async function settingsRoutes(app: FastifyInstance) {
 
   // ---- signature d'e-mail (utilisée automatiquement pour devis, factures, rendez-vous, rappels)
   app.get('/settings/email-signature', async r => {
-    const org = r.auth!.organizationId, sig = await loadSignature(org);
-    return { signature: sig, preview: renderSignature(sig, await companyDisplayName(org)).trim() };
+    const org = r.auth!.organizationId;
+    const activityId = z.string().uuid().safeParse((r.query as any)?.activityId).data || null;
+    const sig = await loadSignature(org, activityId);
+    return { signature: sig, preview: renderSignature(sig, await companyDisplayName(org, activityId)).trim() };
   });
   app.put('/settings/email-signature', async (r, reply) => {
     if (!canEdit(r)) return reply.code(403).send({ error: 'FORBIDDEN' });
-    const p = z.object({ enabled: z.boolean().optional(), firstName: short(120), lastName: short(120), jobTitle: short(160), company: short(200), phone: short(60), website: short(240), address: short(300), extra: short(600), includeQuotes: z.boolean().optional(), includeInvoices: z.boolean().optional(), includeProfessional: z.boolean().optional() }).safeParse(r.body);
+    const p = z.object({ enabled: z.boolean().optional(), firstName: short(120), lastName: short(120), jobTitle: short(160), company: short(200), phone: short(60), website: short(240), address: short(300), extra: short(600), includeQuotes: z.boolean().optional(), includeInvoices: z.boolean().optional(), includeProfessional: z.boolean().optional(), publicEmail: short(254), activityId: z.string().uuid().optional() }).safeParse(r.body);
     if (!p.success) return reply.code(400).send({ error: 'INVALID_INPUT' });
     // Lot 3 — absent = conservé (signature actuelle), vide explicite = effacé.
-    const current = await loadSignature(r.auth!.organizationId);
-    await saveSignature(r.auth!.organizationId, { ...(current || { enabled: true }), ...Object.fromEntries(Object.entries(p.data).filter(([, v]) => v !== undefined)) } as any);
     const org = r.auth!.organizationId;
-    const saved = await loadSignature(org);
-    return { ok: true, signature: saved, preview: renderSignature(saved, await companyDisplayName(org)).trim() };
+    const { publicEmail, activityId, ...fields } = p.data as any;
+    // Lot 5 (point 6) : l'e-mail public est persisté par activité dans
+    // site_channels (jamais dans la signature ni depuis l'e-mail de connexion).
+    if (publicEmail !== undefined) {
+      const email = String(publicEmail).trim().toLowerCase();
+      if (email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email))) return reply.code(400).send({ error: 'INVALID_INPUT', message: "L'adresse e-mail publique est invalide." });
+      if (!activityId) return reply.code(400).send({ error: 'INVALID_INPUT', message: "Sélectionnez l'activité pour enregistrer son e-mail public." });
+      const a = (await query('select code,name from activities where id=$1 and organization_id=$2', [activityId, org])).rows[0];
+      if (!a) return reply.code(404).send({ error: 'NOT_FOUND' });
+      await query(`insert into site_channels(organization_id,activity_id,code,label,contact_email,active) values($1,$2,$3,$4,$5,true)
+        on conflict(organization_id,code) do update set activity_id=excluded.activity_id,contact_email=excluded.contact_email,updated_at=now()`,
+        [org, activityId, String(a.code || activityId).slice(0, 40), String(a.name || 'Activité').slice(0, 120), email || null]);
+    }
+    const current = await loadSignature(org, activityId || null);
+    await saveSignature(org, { ...(current || { enabled: true }), ...Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)) } as any);
+    const saved = await loadSignature(org, activityId || null);
+    return { ok: true, signature: saved, preview: renderSignature(saved, await companyDisplayName(org, activityId || null)).trim() };
   });
 
   // ---- synchronisation globale du compte : une seule version serveur pour toutes les données persistées

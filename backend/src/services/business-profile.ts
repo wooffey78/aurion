@@ -130,9 +130,11 @@ export async function bootstrapBusinessProfile(organizationId: string, actorUser
        on conflict(organization_id,code) do update set
          activity_id=excluded.activity_id,
          label=excluded.label,
-         public_origin=excluded.public_origin,
-         contact_email=excluded.contact_email,
-         contact_phone=excluded.contact_phone,
+         -- Lot 5 (point 6) : un e-mail public modifié dans Paramètres n'est
+         -- jamais écrasé par un ré-amorçage ; le seed ne remplit que le vide.
+         public_origin=coalesce(nullif(site_channels.public_origin,''),excluded.public_origin),
+         contact_email=coalesce(nullif(site_channels.contact_email,''),excluded.contact_email),
+         contact_phone=coalesce(nullif(site_channels.contact_phone,''),excluded.contact_phone),
          active=true,
          updated_at=now()
        returning id`,

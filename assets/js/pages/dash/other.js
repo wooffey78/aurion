@@ -24,10 +24,15 @@ const rowBtns=(cls,id,extra='')=>`<div class="button-row">${extra}<button class=
 
 // 15.4.67 — graphique « Horizon » : barres groupées (entrées / sorties / solde estimé) par
 // horizon, dessinées en SVG natif (aucune dépendance), titres au survol = valeurs exactes.
-function horizonChartSvg(p){
+// Lot 5 (point 11) — libellés selon le régime réel de l'activité : en franchise
+// en base, aucune TVA n'est facturée, donc pas de mention TTC/TVA à reverser.
+const forecastLabels=activity=>{const franchise=activity?.vat_regime==='franchise'||Number(activity?.vat_rate??0)===0;return franchise
+  ?{entries:'Entrées estimées (franchise en base, sans TVA facturée)',outputs:'Sorties estimées',net:'Solde estimé',count:'Prestations projetées (nombre entier estimé)'}
+  :{entries:'Entrées estimées (TTC)',outputs:'Sorties estimées (TTC + provision HT)',net:'Solde estimé (avant TVA à reverser)',count:'Factures projetées'}};
+function horizonChartSvg(p,labels=forecastLabels()){
   const periods=p.periods||[];
   if(!periods.length)return '<p class="muted">Aucune donnée d’horizon pour le moment.</p>';
-  const series=[['entries','Entrées estimées (TTC)','#0b63ce'],['outputs','Sorties estimées (TTC)','#e11d48'],['net','Solde estimé','#16a34a']];
+  const series=[['entries',labels.entries,'#0b63ce'],['outputs',labels.outputs,'#e11d48'],['net',labels.net,'#16a34a']];
   const max=Math.max(...periods.flatMap(x=>[Math.abs(Number(x.entries)||0),Math.abs(Number(x.outputs)||0),Math.abs(Number(x.net)||0)]),1);
   const W=680,H=240,pad=36,gw=(W-pad*2)/periods.length,bw=Math.max(14,Math.min(34,(gw-20)/3)),base=H-40;
   const label=months=>months===1?'1 mois':months+' mois';
@@ -56,15 +61,15 @@ export async function forecastPanelMarkup(prefix,documents=S.quotes,activity=act
  try{saved=await api.forecastAssumptions()}catch{assumptionsReadError=true}
  const savedFixedCosts=saved?.configured?Number(saved.fixedMonthlyCosts||0):0;
  const a={...automatic,fixedMonthlyCosts:Number.isFinite(savedFixedCosts)?Math.max(0,Math.min(10000000,savedFixedCosts)):0,metadata:{...automatic.metadata,fixedCostsNote:assumptionsReadError?'Impossible de vérifier les charges fixes enregistrées : le prévisionnel affiche 0 € en attendant la synchronisation.':saved?.configured?'Montant fixe enregistré pour cette activité (hypothèse utilisateur).':'Aucune charge fixe enregistrée pour cette activité : 0 € retenu.'}};
- const p=calculateForecast(a);
- const rows=p.periods.map(period=>'<tr data-forecast-period="'+period.months+'"><th scope="row">'+(period.months===1?'1 mois':period.months+' mois')+'</th><td data-forecast-cell="repairs">'+Number(period.repairs||0).toLocaleString('fr-FR',{maximumFractionDigits:1})+'</td><td data-forecast-cell="entries">'+money(period.entries)+'</td><td data-forecast-cell="outputs">'+money(period.outputs)+'</td><td data-forecast-cell="net">'+money(period.net)+'</td></tr>').join('');
+ const p=calculateForecast(a);const labels=forecastLabels(activity);
+ const rows=p.periods.map(period=>'<tr data-forecast-period="'+period.months+'"><th scope="row">'+(period.months===1?'1 mois':period.months+' mois')+'</th><td data-forecast-cell="repairs">'+Math.round(Number(period.repairs||0)).toLocaleString('fr-FR')+'</td><td data-forecast-cell="entries">'+money(period.entries)+'</td><td data-forecast-cell="outputs">'+money(period.outputs)+'</td><td data-forecast-cell="net">'+money(period.net)+'</td></tr>').join('');
  // 15.4.67 (consigne éditeur) : le bloc « Prévision de facturation — scénario indicatif »
  // (projections HT 3/6/12 mois, bouton « Détail », cartes d’hypothèses et textes pédagogiques)
  // disparaît complètement. Reste le tableau « Horizon » — affiché tel quel OU en graphique,
  // bascule au simple clic.
  return '<section class="panel forecast-simulation" data-forecast-panel="'+prefix+'"><div class="section-title forecast-title"><div><h2>Horizon de facturation</h2></div><div class="button-row"><button type="button" class="btn secondary small" data-horizon-toggle="1" aria-pressed="false">Graphique</button><button type="button" class="btn secondary small" data-edit-forecast-fixed-costs>Charges fixes</button></div></div>'
-  +'<div class="forecast-table-wrap"><table class="forecast-table"><thead><tr><th>Horizon</th><th>Factures projetées</th><th>Entrées estimées (TTC)</th><th>Sorties estimées (TTC + provision HT)</th><th>Solde estimé (avant TVA à reverser)</th></tr></thead><tbody>'+rows+'</tbody></table></div>'
-  +'<div class="forecast-chart-wrap" hidden>'+horizonChartSvg(p)+'</div>'
+  +'<div class="forecast-table-wrap"><table class="forecast-table"><thead><tr><th>Horizon</th><th>'+labels.count+'</th><th>'+labels.entries+'</th><th>'+labels.outputs+'</th><th>'+labels.net+'</th></tr></thead><tbody>'+rows+'</tbody></table></div>'
+  +'<div class="forecast-chart-wrap" hidden>'+horizonChartSvg(p,labels)+'</div>'
   +'</section>';
 }
 
@@ -115,7 +120,7 @@ export const home={view(){
   const emailRow=pendingEmails>0?`<div class="list-row journal-yellow" id="journal-emails-pending"><div><b>E-mails en attente d’envoi (${pendingEmails})</b><small>Boîte d’envoi Aurion : les documents dont l’e-mail n’a pas pu partir immédiatement. Ils partent seuls dès que la messagerie redevient opérationnelle — ou immédiatement via « Envoyer ».</small><div class="button-row"><button type="button" class="btn primary small" id="journal-send-emails">Envoyer</button></div></div><span>✉️</span></div>`:'';
   return`<div class="page-head"><div><span class="eyebrow">ACTIVITÉ ACTIVE</span><h1>${e(p.title||active()?.name||'Activité')}</h1><p>${e(active()?.description||'Pilotez cette activité avec un espace de travail adapté à ses prestations.')}</p></div><div class="button-row"><button class="btn primary" data-go="quote">+ Nouveau devis</button><button class="btn secondary" data-go="clients">+ Nouveau client</button></div></div>${configPanel}<section class="panel journal-board"><div class="section-title"><h2>Journal de bord</h2></div><div class="list" role="region" aria-label="Journal de bord">${emailRow}${(S.dashboardCounters?.journal||[]).map(i=>`<div class="list-row journal-${e(i.severity||'yellow')} ${i.isRead?'journal-read':''}"><div><b>${e(i.title)}</b><small>${e(i.detail||'')}</small><div class="journal-links">${i.action==='settings'?'<button class="link-btn" data-go="settings">Configurer maintenant</button>':''}${i.persisted&&i.internalPath?`<a class="link-btn" href="#${e(String(i.internalPath).replace(/^\//,''))}">${String(i.eventType||'').startsWith('cloud_')?'Ouvrir les paramètres de stockage':'Reprendre l’étape'}</a>`:''}</div>${i.persisted?`<div class="journal-actions"><span class="journal-state">${i.isRead?'Lu':'Nouvelle information'}</span><div class="journal-action-links"><button type="button" class="link-btn journal-read-action" data-journal-id="${e(i.journalId)}" data-read="${i.isRead?'false':'true'}">${i.isRead?'Marquer non lu':'Marquer lu'}</button><button type="button" class="link-btn journal-resolve-action" data-journal-id="${e(i.journalId)}">${String(i.eventType||'').startsWith('fiscal_deadline')?'Supprimer l’alerte':'Résoudre'}</button></div></div>`:''}</div><span>${i.severity==='red'?'🔴':i.severity==='yellow'?'🟡':i.severity==='green'?'✅':'ℹ️'}</span></div>`).join('')||(emailRow?'':'<p class="muted">Aucune action urgente ou en attente.</p>')}</div></section>${trialAlert}
   ${Number(S.dashboardCounters?.fourthReminderCount||0)>0?'<div class="notice warn-notice">⚠ Une 4e relance est nécessaire pour une facture impayée. <button class="link-btn" data-go="invoices">Ouvrir Devis & factures</button></div>':''}
-  <div id="home-summary-error">${summaryNotice}</div><div class="home-kpi-row"><div class="metrics"><article><span>Encaissé TTC ce mois</span><b id="home-month-revenue">${revenueLabel}</b><small id="home-month-revenue-detail">Paiements reçus à leur date d’encaissement · remboursements du mois : ${money(S.dashboardCounters?.refundsTtcMonth||0)}</small></article><article><span>Rendez-vous à venir</span><b id="home-rdv">${Number(S.dashboardCounters?.upcomingAppointments??S.appointments.filter(a=>new Date(a.starts_at)>now&&!['canceled','cancelled','deleted','completed'].includes(String(a.status||'').toLowerCase())).length)}</b><small>hors rendez-vous passés ou annulés</small></article></div>
+  <div id="home-summary-error">${summaryNotice}</div><div class="home-kpi-row"><div class="metrics"><article><span>${(active()?.vat_regime==='franchise'||Number(active()?.vat_rate??0)===0)?'Encaissé ce mois (franchise en base)':'Encaissé TTC ce mois'}</span><b id="home-month-revenue">${revenueLabel}</b><small id="home-month-revenue-detail">Paiements reçus à leur date d’encaissement · remboursements du mois : ${money(S.dashboardCounters?.refundsTtcMonth||0)}</small></article><article><span>Rendez-vous à venir</span><b id="home-rdv">${Number(S.dashboardCounters?.upcomingAppointments??S.appointments.filter(a=>new Date(a.starts_at)>now&&!['canceled','cancelled','deleted','completed'].includes(String(a.status||'').toLowerCase())).length)}</b><small>hors rendez-vous passés ou annulés</small></article></div>
   <section class="quick-grid"><button class="action-card" data-go="support"><strong>?</strong><span>Tickets</span><small id="home-tickets-caption">${Number(S.dashboardCounters?.tickets||0)} ticket(s) non traité(s)</small></button></section></div><div id="home-forecast-root"></div><details class="panel compact-details" id="time-saved-panel"><summary><span>Temps économisé avec Aurion</span><small>4 indicateurs — cliquez pour ouvrir</small></summary><div class="section-title"><h2>Temps économisé avec Aurion</h2><button class="btn secondary small" id="reset-time-metrics">Remettre à zéro</button></div><div class="metrics"><article><span>Temps manuel estimé</span><b id="tm-manual">${Number(S.timeMetrics?.manualMinutes||0).toFixed(0)} min</b><small>Estimation fixe de chaque client consulté, comptée une seule fois</small></article><article><span>Temps réel avec Aurion</span><b id="tm-actual">${Number(S.timeMetrics?.actualMinutes||0).toFixed(0)} min</b><small>Durée cumulée des sessions terminées</small></article><article><span>Temps économisé</span><b id="tm-saved">${Number(S.timeMetrics?.savedMinutes||0).toFixed(0)} min</b><small>Manuel − réel</small></article><article><span>Moyenne économisée</span><b id="tm-average">${Number(S.timeMetrics?.averageSavedMinutes||0).toFixed(1)} min</b><small>Par session terminée</small></article></div></details>
   <section class="panel"><div class="section-title"><h2>Derniers documents</h2><button class="link-btn" data-go="invoices">Tout voir</button></div>${quotesNotice}<div class="doc-groups">${(()=>{const invoices=S.quotes.filter(q=>q.document_type==='invoice').slice(0,5),quotes=S.quotes.filter(q=>q.document_type==='quote').slice(0,5);const rows=list=>list.map(q=>`<button type="button" class="list-row doc-recent" data-recent-doc="${e(q.id)}" data-recent-kind="${q.document_type==='invoice'?'invoices':'quotes'}" aria-label="Consulter le PDF du document ${e(q.number)}"><div><b>${e(q.number)}</b><small>${e(q.client_name||'Client')} · ${new Date(q.created_at).toLocaleDateString('fr-FR')}</small></div><span class="doc-recent-side"><strong>${money(q.total_ttc)}</strong><small>Ouvrir le PDF →</small></span></button>`).join('')||'<p class="muted">Aucun document.</p>';return`<div class="doc-group"><button type="button" class="doc-group-toggle" data-doc-group="factures" aria-expanded="true">Factures <span class="pill">${invoices.length}</span><small class="doc-group-caret">▴</small></button><div class="doc-group-list">${rows(invoices)}</div></div><div class="doc-group"><button type="button" class="doc-group-toggle" data-doc-group="devis" aria-expanded="true">Devis <span class="pill">${quotes.length}</span><small class="doc-group-caret">▴</small></button><div class="doc-group-list">${rows(quotes)}</div></div>`})()}</div></section>`},async bind(){
 document.querySelector('#retry-dashboard-documents')?.addEventListener('click',()=>hooks.refresh('home',{navigation:true}));
@@ -137,14 +142,14 @@ document.querySelector('#journal-send-emails')?.addEventListener('click',async()
   }catch(x){toast(x.message||'Envoi impossible : vérifiez la messagerie dans Paramètres.','error');const b2=document.querySelector('#journal-send-emails');if(b2){b2.disabled=false;b2.textContent='Envoyer'}}
 });
 // 15.4.67 — « Horizon » : bascule tableau ⇄ graphique au simple clic (accueil et trésorerie).
-document.querySelectorAll('[data-horizon-toggle]').forEach(btn=>btn.addEventListener('click',()=>{
+document.querySelectorAll('[data-horizon-toggle]:not([data-bound])').forEach(btn=>{btn.dataset.bound='1';btn.addEventListener('click',()=>{
   const panel=btn.closest('[data-forecast-panel]');if(!panel)return;
   const table=panel.querySelector('.forecast-table-wrap'),chart=panel.querySelector('.forecast-chart-wrap');
   const showChart=!table.hidden;
   table.hidden=showChart;if(chart)chart.hidden=!showChart;
   btn.textContent=showChart?'Tableau':'Graphique';
   btn.setAttribute('aria-pressed',String(showChart));
-}));
+})});
 // Les lignes récentes ouvrent le PDF authentifié; les groupes sont visibles au premier affichage.
 document.querySelectorAll('[data-recent-doc]').forEach(btn=>btn.addEventListener('click',()=>openDoc(btn.dataset.recentKind,btn.dataset.recentDoc,'pdf','view')));
 // 15.4.67 — « Derniers documents » : factures et devis regroupés, sous-menus dépliables au clic.
@@ -225,7 +230,7 @@ bind(){
     <label class="field"><span>Devis associé</span><select id="quoteId"><option value="">Aucun devis</option>${available.map(q=>`<option value="${q.id}" ${q.id===selectedQuote?'selected':''}>${e(q.number)} · ${money(q.total_ttc||0)} TTC</option>`).join('')}</select></label>
     ${F('title','Objet',a.title,'required')}<div class="grid-2">${F('startsAt','Début',a.starts_at?local(a.starts_at):'','type="datetime-local" required')}${F('endsAt','Fin',a.ends_at?local(a.ends_at):'','type="datetime-local"')}</div>
     <div id="rdv-quote-fields" class="stack" ${selectedQuote||a.quote_total_ttc!=null?'':'hidden'}>
-      <label class="field"><span>Prix client TTC</span><input id="quoteTotalTtc" type="text" value="${a.quote_total_ttc!=null?e(Number(a.quote_total_ttc).toFixed(2)+' €'):''}" readonly></label>
+      <label class="field"><span>Prix client TTC</span><input id="quoteTotalTtc" type="text" value="${a.quote_total_ttc!=null?e(money(a.quote_total_ttc)):''}" readonly></label>
       <label class="field"><span>Pièces nécessaires</span><textarea id="quoteItems" rows="3" readonly>${e((a.quote_items||[]).map(i=>`${Number(i.quantity||0)} × ${i.label||''}`).join('\n'))}</textarea></label>
     </div>
     <label class="field"><span>Adresse du rendez-vous</span><select id="addressSource"><option value="">Votre choix</option><option value="postal" ${a.address_source==='postal'?'selected':''}>Adresse postale</option><option value="intervention" ${a.address_source==='intervention'?'selected':''}>Adresse d’intervention</option><option value="free" ${a.address_source==='free'||!a.address_source?'selected':''}>Adresse libre</option></select></label>
@@ -239,7 +244,7 @@ bind(){
       if(quoteInput)quoteInput.innerHTML='<option value="">Aucun devis</option>'+quotes.map(q=>`<option value="${q.id}" ${q.id===selected?'selected':''}>${e(q.number)} · ${money(q.total_ttc||0)} TTC</option>`).join('');
       const q=(S.quotes||[]).find(x=>x.id===quoteInput?.value);
       if(fields)fields.hidden=!q;
-      if(q){if(price)price.value=`${Number(q.total_ttc||0).toFixed(2)} €`;if(items)items.value=(q.items||[]).map(i=>`${Number(i.quantity||0)} × ${i.label||''}`).join('\n');}
+      if(q){if(price)price.value=money(q.total_ttc||0);if(items)items.value=(q.items||[]).map(i=>`${Number(i.quantity||0)} × ${i.label||''}`).join('\n');}
       const sourceValue=source?.value||'free';if(sourceValue!=='free'){const next=sourceValue==='postal'?(client?.address||''):(client?.intervention_address||'');if(address&&!address.dataset.manual)address.value=next;}
       if(address)address.readOnly=false;
     };
@@ -566,7 +571,7 @@ export const admin = {
       <section class="panel" data-admin-section="billing">
         ${adminSectionState('billing')}
         <div class="section-title"><h2>Virements à confirmer</h2><span class="muted">Activation manuelle après réception bancaire</span></div>
-        ${billingReady ? ((billing.requests || []).map(x => `<div class="list-row"><div><b>${e(x.reference)}</b><small>${e(x.organization_name)} · ${e(x.plan_code)} · ${(Number(x.amount_ttc_cents) / 100).toFixed(2).replace('.', ',')} € TTC</small></div><button class="btn primary small admin-billing-confirm" data-id="${e(x.id)}">Confirmer le paiement</button></div>`).join('') || '<p class="muted">Aucun virement en attente.</p>') : '<p class="muted">Les informations de cette section ne sont pas disponibles.</p>'}
+        ${billingReady ? ((billing.requests || []).map(x => `<div class="list-row"><div><b>${e(x.reference)}</b><small>${e(x.organization_name)} · ${e(x.plan_code)} · ${money(Number(x.amount_ttc_cents) / 100)} TTC</small></div><button class="btn primary small admin-billing-confirm" data-id="${e(x.id)}">Confirmer le paiement</button></div>`).join('') || '<p class="muted">Aucun virement en attente.</p>') : '<p class="muted">Les informations de cette section ne sont pas disponibles.</p>'}
       </section>
 
       <section class="panel" data-admin-section="guests">
