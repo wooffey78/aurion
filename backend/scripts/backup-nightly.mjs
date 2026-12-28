@@ -36,25 +36,36 @@ const r = spawnSync(process.execPath, [path.join(here, 'backup-db.mjs'), '--out'
 console.log(r.stdout || '');
 if (r.status !== 0) {
   console.error(r.stderr || `backup-db a échoué (code ${r.status})`);
-  // Journal d'échec : /health expose lastBackupAt daté — l'absence de fraîcheur est un signal.
+  // Journal d'échec : conserver le dernier succès connu (l'effacer masquerait
+  // l'âge réel de la dernière sauvegarde valide dans /health).
+  let previousSuccessAt = null;
+  try { previousSuccessAt = JSON.parse(readFileSync(journalPath, 'utf8'))?.lastSuccessAt || null; } catch {}
   try {
-    writeFileSync(journalPath, JSON.stringify({ lastAttemptAt: startedAt, lastSuccessAt: null, ok: false, error: (r.stderr || '').slice(0, 400) }, null, 2));
+    writeFileSync(journalPath, JSON.stringify({ lastAttemptAt: startedAt, lastSuccessAt: previousSuccessAt, ok: false, error: (r.stderr || '').slice(0, 400) }, null, 2));
   } catch {}
   process.exit(1);
 }
 
-// Le fichier produit par backup-db : aurion-db-AAAAMMJJ-HHMM.dump le plus récent du répertoire.
+// Le fichier produit par CE run (annoncé par backup-db), pas simplement le
+// plus récent du répertoire (un run concurrent/ancien fausserait le journal).
+const announced = /Sauvegarde écrite : (.+?) \(/.exec(r.stdout || '')?.[1];
 const dumps = (readdirSafe(outDir)).filter((f) => /^aurion-db-\d{8}-\d{6}\.dump$/.test(f)).sort();
-const latest = dumps[dumps.length - 1];
+const latest = announced ? path.basename(announced.trim()) : dumps[dumps.length - 1];
 const dumpPath = path.join(outDir, latest);
 const size = statSync(dumpPath).size;
 const sha256 = createHash('sha256').update(readFileSync(dumpPath)).digest('hex');
 let secondaryCopied = false;
 if (secondary) {
   mkdirSync(secondary, { recursive: true });
-  copyFileSync(dumpPath, path.join(secondary, latest));
+  const secondaryPath = path.join(secondary, latest);
+  copyFileSync(dumpPath, secondaryPath);
+  const copySha = createHash('sha256').update(readFileSync(secondaryPath)).digest('hex');
+  if (copySha !== sha256) {
+    console.error('ÉCHEC : la copie secondaire diffère de la sauvegarde (SHA-256 différent) — copie non fiable.');
+    process.exit(1);
+  }
   secondaryCopied = true;
-  console.log(`Copie secondaire écrite : ${path.join(secondary, latest)}`);
+  console.log(`Copie secondaire écrite et vérifiée (SHA-256) : ${secondaryPath}`);
 }
 const journal = { lastAttemptAt: startedAt, lastSuccessAt: new Date().toISOString(), ok: true, file: latest, sizeBytes: size, sha256, secondaryCopied, retentionDays: pruneDays };
 writeFileSync(journalPath, JSON.stringify(journal, null, 2));

@@ -10,7 +10,8 @@
 //   PG_DUMP_PATH / PG_RESTORE_PATH — chemins explicites (sinon binaire du PATH ;
 //     sous Windows : répertoire bin de l'installation PostgreSQL du PS1 Install-Aurion)
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, existsSync, statSync, readdirSync, unlinkSync } from 'node:fs';
+import { mkdirSync, existsSync, statSync, readdirSync, unlinkSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 
 const arg = (name) => {
@@ -20,6 +21,15 @@ const arg = (name) => {
 const maskUrl = (u) => {
   try { const x = new URL(u); return `${x.protocol}//${x.username}:***@${x.host}${x.pathname}`; }
   catch { return '(URL masquée)'; }
+};
+// Lot 6 : l'URL (avec mot de passe) ne transite JAMAIS en argv (visible dans la
+// liste des processus) — uniquement via l'environnement PGDATABASE du fils —
+// et tout message d'erreur est expurgé de l'URL et du mot de passe avant affichage.
+const scrub = (text, url) => {
+  let out = String(text || '');
+  if (url) out = out.split(url).join(maskUrl(url));
+  try { const pw = new URL(url).password; if (pw) out = out.split(decodeURIComponent(pw)).join('***').split(pw).join('***'); } catch {}
+  return out;
 };
 
 const outDir = arg('--out');
@@ -57,10 +67,9 @@ console.log(`pg_dump (${pgDump}) — format custom, sans données de role owner�
 const r = spawnSync(pgDump, [
   '--format=custom', '--no-owner',
   '--file=' + outFile,
-  url,
-], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', env: { ...process.env, PGDATABASE: url } });
 if (r.status !== 0) {
-  console.error(`ÉCHEC pg_dump (code ${r.status}) : ${(r.stderr || r.error?.message || '').slice(0, 600)}`);
+  console.error(`ÉCHEC pg_dump (code ${r.status}) : ${scrub(r.stderr || r.error?.message || '', url).slice(0, 600)}`);
   if (r.error?.code === 'ENOENT') console.error('pg_dump est introuvable. Renseignez PG_DUMP_PATH (ex. Windows : C:\\Program Files\\PostgreSQL\\16\\bin\\pg_dump.exe) ou installez le client PostgreSQL.');
   process.exit(1);
 }
@@ -77,8 +86,14 @@ if (v.status === 0) {
   const data = (v.stdout || '').split('\n').filter(l => /TABLE DATA/.test(l)).length;
   console.log(`✔ Sauvegarde lisible : ${tables} tables, ${data} sections de données.`);
 } else {
-  console.warn(`⚠ pg_restore n'a pas pu lister la sauvegarde (code ${v.status}) — vérifiez manuellement : ${pgRestore} --list "${outFile}"`);
+  // Lot 6 fail-closed : un dump illisible n'est PAS une sauvegarde. Échec franc
+  // (le journal nocturne ne doit jamais marquer ok une sauvegarde corrompue).
+  // Le fichier est conservé pour diagnostic, jamais supprimé silencieusement.
+  console.error(`ÉCHEC : pg_restore n'a pas pu lister la sauvegarde (code ${v.status}) — fichier conservé pour diagnostic mais INVALIDE : ${outFile}`);
+  console.error(scrub(v.stderr || v.error?.message || '', url).slice(0, 600));
+  process.exit(1);
 }
+console.log(`SHA-256 : ${createHash('sha256').update(readFileSync(outFile)).digest('hex')}`);
 
 // Rétention : suppression explicite, limitée au motif exact du script, dans le répertoire --out.
 if (pruneDays > 0) {

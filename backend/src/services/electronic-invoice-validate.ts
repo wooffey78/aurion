@@ -23,6 +23,26 @@ export type EinvoiceValidationResult = {
   issues: EinvoiceValidationIssue[];
 };
 
+// Lot 6 (§4.18) — garde d'entrée du validateur interne. Ce validateur reste
+// structurel/arithmétique : il ne remplace ni XSD ni Schematron officiels
+// (voir scripts/validate-einvoice-external.mjs, fail-closed sans artefacts).
+const MAX_XML_BYTES = 5_000_000;
+function unsafeXmlIssue(xml: string): EinvoiceValidationIssue | null {
+  if (typeof xml !== 'string' || xml.length === 0)
+    return { rule: 'XML_WELL_FORMED', message: 'XML absent ou vide.' };
+  if (Buffer.byteLength(xml, 'utf8') > MAX_XML_BYTES)
+    return { rule: 'XML_TOO_LARGE', message: 'XML trop volumineux pour le validateur interne.' };
+  // DOCTYPE/ENTITY : aucune DTD n'est nécessaire à UBL/CII générés ; les refuser
+  // ferme XXE et l'expansion d'entités avant tout parsing.
+  if (/<!DOCTYPE/i.test(xml) || /<!ENTITY/i.test(xml))
+    return { rule: 'XML_DTD_FORBIDDEN', message: 'DTD/entités XML interdites dans un document électronique.' };
+  return null;
+}
+function isCalendarDate(year: number, month: number, day: number): boolean {
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+}
+
 const parser = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: '@',
@@ -61,6 +81,10 @@ export function validateUbl(xml: string, expected: {
 }): EinvoiceValidationResult {
   const issues: EinvoiceValidationIssue[] = [];
   const fail = (rule: string, message: string) => issues.push({ rule, message });
+  const unsafe = unsafeXmlIssue(xml);
+  if (unsafe) return { ok: false, issues: [unsafe] };
+  if (!xml.includes('xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"'))
+    fail('UBL_NAMESPACE', 'Namespace UBL Invoice-2 absent ou différent.');
 
   let doc: any;
   try {
@@ -85,8 +109,13 @@ export function validateUbl(xml: string, expected: {
     fail('BT-23', 'Catégorie de l’opération différente du document attendu.');
   }
   if (!text(invoice['cbc:ID']).trim()) fail('BT-1', 'Numéro de facture absent.');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(text(invoice['cbc:IssueDate']))) fail('BT-2', 'Date d’émission absente ou invalide.');
+  const issueDate = text(invoice['cbc:IssueDate']);
+  const issueMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(issueDate);
+  if (!issueMatch || !isCalendarDate(Number(issueMatch[1]), Number(issueMatch[2]), Number(issueMatch[3])))
+    fail('BT-2', 'Date d’émission absente ou invalide.');
   if (!/^[A-Z]{3}$/.test(text(invoice['cbc:DocumentCurrencyCode']))) fail('BT-5', 'Devise absente ou invalide.');
+  else if (expected.currency && text(invoice['cbc:DocumentCurrencyCode']) !== expected.currency)
+    fail('BT-5', 'Devise différente de la devise attendue.');
   if (text(invoice['cbc:InvoiceTypeCode']) !== '380' && text(invoice['cbc:InvoiceTypeCode']) !== '381') fail('BT-3', 'Type de document invalide.');
 
   // Mentions françaises
@@ -144,7 +173,12 @@ export function validateUbl(xml: string, expected: {
   if (taxable !== CENT(expected.netTotal)) fail('BR-CO-11', 'Base HT différente du total attendu.');
   if (prepaid !== CENT(expected.prepaidAmount || 0)) fail('BT-113', 'Montant déjà payé différent du montant attendu.');
   if (allowanceTotal !== CENT(expected.allowanceAmount || 0)) fail('BG-20', 'Remise documentaire différente du montant attendu.');
-  const subtotal = (asArray(invoice['cac:TaxTotal']?.['cac:TaxSubtotal'])[0] ?? {}) as any;
+  if (vatTotal !== CENT(expected.vatAmount)) fail('BT-110', 'Montant TVA total différent du montant attendu.');
+  const subtotals = asArray(invoice['cac:TaxTotal']?.['cac:TaxSubtotal']);
+  // Aurion génère une seule ventilation (un taux par document) : une seconde
+  // ventilation non contrôlée ne doit pas pouvoir se cacher dans le document.
+  if (subtotals.length !== 1) fail('BG-23', 'Une seule ventilation TVA attendue pour un document Aurion.');
+  const subtotal = (subtotals[0] ?? {}) as any;
   const subtotalBasis = CENT(subtotal?.['cbc:TaxableAmount']);
   const subtotalVat = CENT(subtotal?.['cbc:TaxAmount']);
   if (subtotalBasis !== taxable) fail('BR-CO-13', 'Base de la ventilation TVA ≠ base HT.');
@@ -196,6 +230,10 @@ export function validateCii(xml: string, expected: {
 }): EinvoiceValidationResult {
   const issues: EinvoiceValidationIssue[] = [];
   const fail = (rule: string, message: string) => issues.push({ rule, message });
+  const unsafe = unsafeXmlIssue(xml);
+  if (unsafe) return { ok: false, issues: [unsafe] };
+  if (!xml.includes('xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"'))
+    fail('CII_NAMESPACE', 'Namespace CII CrossIndustryInvoice:100 absent ou différent.');
 
   let doc: any;
   try {
@@ -225,7 +263,8 @@ export function validateCii(xml: string, expected: {
   if (!text(document?.['ram:ID']).trim()) fail('BT-1', 'Numéro de facture absent.');
   if (text(document?.['ram:TypeCode']) !== '380' && text(document?.['ram:TypeCode']) !== '381') fail('BT-3', 'Type de document invalide.');
   const issueRaw = text(document?.['ram:IssueDateTime']?.['udt:DateTimeString']);
-  if (!/^\d{8}$/.test(issueRaw)) fail('BT-2', 'Date d’émission absente ou invalide.');
+  if (!/^\d{8}$/.test(issueRaw) || !isCalendarDate(Number(issueRaw.slice(0, 4)), Number(issueRaw.slice(4, 6)), Number(issueRaw.slice(6, 8))))
+    fail('BT-2', 'Date d’émission absente ou invalide.');
 
   const notes = asArray(document?.['ram:IncludedNote']).map((n: any) => text(n?.['ram:Content']));
   const hasVatOnPaymentNote = notes.some(n => n === VAT_ON_PAYMENT_NOTICE);
@@ -284,7 +323,10 @@ export function validateCii(xml: string, expected: {
   if (basis !== CENT(expected.netTotal)) fail('BR-CO-11', 'Base HT différente du total attendu.');
   if (prepaid !== CENT(expected.prepaidAmount || 0)) fail('BT-113', 'Montant déjà payé différent du montant attendu.');
   if (allowanceTotal !== CENT(expected.allowanceAmount || 0)) fail('BG-20', 'Remise documentaire différente du montant attendu.');
-  const tax = settlement?.['ram:ApplicableTradeTax'];
+  if (vatTotal !== CENT(expected.vatAmount)) fail('BT-110', 'Montant TVA total différent du montant attendu.');
+  const taxes = asArray(settlement?.['ram:ApplicableTradeTax']);
+  if (taxes.length !== 1) fail('BG-23', 'Une seule ventilation TVA attendue pour un document Aurion.');
+  const tax = taxes[0] ?? {};
   const taxCategory = text(tax?.['ram:CategoryCode']);
   const taxPercent = CENT(tax?.['ram:RateApplicablePercent']);
   if (CENT(tax?.['ram:BasisAmount']) !== basis) fail('BR-CO-13', 'Base de la ventilation TVA ≠ base HT.');

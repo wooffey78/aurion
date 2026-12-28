@@ -69,3 +69,32 @@ Prérequis d'exécution : `npm run build`, `DATABASE_URL` (rôle applicatif), `A
 - Les tables d'identité restent hors RLS (voir ci-dessus) ; une protection par contexte utilisateur est envisageable dans un bloc ultérieur.
 - `supplier_parts` protège par fournisseur ; une référence croisée vers une pièce d'une autre organisation via `part_id` est possible côté intégrité référentielle (aucune fuite de données : la pièce elle-même reste invisible).
 - Coût : chaque requête tenant s'exécute dans une transaction (BEGIN / SET LOCAL / requête / COMMIT). Sur un réseau régional, cela ajoute des allers-retours mesurables ; à surveiller si le trafic augmente (regroupement de requêtes, prepared statements).
+
+
+## Lot 6 — migration 137 (sécurité/conformité P1, cahier §4.18)
+
+Audit statique du 28 décembre 2026 (main `aa2e923`) : `migrate.ts` accorde au
+rôle runtime SELECT/INSERT/UPDATE/DELETE sur toutes les tables du schéma
+public ; sans RLS, ce grant suffit. Trous comblés par la migration additive
+137 (135 réservée au lot 0 cotisations, PR #54 ; 136 déjà utilisée par le lot 3, PR #57 — renumérotation signalée) :
+
+- `email_outbox` (123, `organization_id` + destinataire/objet/message) :
+  politique `tenant_isolation` identique à 074/101, échec fermé sans contexte.
+- `profile_service_library` (117) : la politique de lecture existait mais la
+  RLS n'était jamais activée ; elle l'est désormais (lecture runtime seule).
+- `platform_tiime_config` (122, secrets chiffrés) et `account_deletion_audit`
+  (089) : politique `platform_admin_only` — accès réservé au pool
+  d'administration journalisé, seul chemin utilisé par le code
+  (`routes/admin.ts`, `services/account-deletion.ts`).
+- `platform_admin_allowlist` (127) : lecture libre (fonction de garde du
+  trigger 127 exécutée par l'appelant), écriture réservée à `aurion_admin` —
+  le runtime ne peut plus s'ajouter administrateur.
+
+Limite inchangée et assumée : RLS `ENABLE` sans `FORCE` (comme 074) ; le repli
+mono-instance de `db.ts` (propriétaire des tables, pool admin absent) contourne
+donc ces politiques. En installation provisionnée à rôles séparés, elles
+s'appliquent pleinement. Les tables d'identité pré-tenant listées plus haut
+restent hors RLS par conception. Preuve : test d'intégration
+« RLS lot 6 (137) » dans `backend/tests/tenant-isolation.rls.test.mjs`
+(organisations A/B, absence de contexte, rôle runtime), exécuté en CI quality
+sur PostgreSQL jetable — jamais sur la production.
