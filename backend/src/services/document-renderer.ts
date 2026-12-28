@@ -155,7 +155,11 @@ export async function renderDocument(organizationId:string,quoteId:string,type:'
  // Réutilise les fichiers déjà générés tant que le document et le modèle n'ont pas changé.
  const previous=await query('select * from generated_documents where organization_id=$1 and quote_id=$2 and document_type=$3 order by created_at desc limit 1',[organizationId,quoteId,type]);
  const themeRow=(await query('select updated_at from document_themes where organization_id=$1',[organizationId])).rows[0];const stamp=Math.max(new Date(data.row.updated_at||0).getTime(),new Date(data.row.last_reminder_at||0).getTime(),new Date(data.row.activity_updated_at||0).getTime(),new Date(data.row.organization_updated_at||0).getTime(),new Date(themeRow?.updated_at||0).getTime());
- if(previous.rowCount){const g=previous.rows[0];if(g.template_id===(tpl?.id||null)&&new Date(g.created_at).getTime()>=stamp&&g.docx_key&&g.odt_key&&g.pdf_key&&await privateObjectExists(g.docx_key)&&await privateObjectExists(g.odt_key)&&await privateObjectExists(g.pdf_key))return {id:g.id,keys:{docx:g.docx_key,odt:g.odt_key,pdf:g.pdf_key},row:data.row}}
+ if(previous.rowCount){const g=previous.rows[0];if(g.template_id===(tpl?.id||null)&&new Date(g.created_at).getTime()>=stamp&&g.docx_key&&g.odt_key&&g.pdf_key&&await privateObjectExists(g.docx_key)&&await privateObjectExists(g.odt_key)&&await privateObjectExists(g.pdf_key)){
+  // Lot 4 (cahier §14) — statut explicite même sur cache : fidèle au modèle
+  // personnalisé, ou natif Aurion. Jamais de fallback présenté comme le modèle.
+  const cachedStatus=g.template_id?'custom-applied':'native';
+  return {id:g.id,keys:{docx:g.docx_key,odt:g.odt_key,pdf:g.pdf_key},row:data.row,templateApplied:cachedStatus==='custom-applied',templatePdf:cachedStatus==='custom-applied',templateStatus:cachedStatus,formatSources:{docx:cachedStatus==='custom-applied'?'custom':'native',odt:cachedStatus==='custom-applied'?'custom':'native',pdf:cachedStatus==='custom-applied'?'custom':'native'}}}}
  const base=`${(data.row.number||type).replace(/[^A-Za-z0-9_-]/g,'_')}-${Date.now()}`;
  const docx=path.join(root,`${base}.docx`),odt=path.join(root,`${base}.odt`),pdf=path.join(root,`${base}.pdf`);
  const canConvert=!!findSoffice();
@@ -177,13 +181,19 @@ export async function renderDocument(organizationId:string,quoteId:string,type:'
  // génération suivante réessaie la conversion — quand LibreOffice devient disponible sur le
  // serveur, le PDF repasse automatiquement par le modèle téléversé au lieu de rester figé natif.
  const pdfFromTemplate=!!tpl&&existsSync(pdf);
+ // Lot 4 — provenance par format, tracée avant tout remplissage natif : un format
+ // absent à ce stade sera produit par le moteur natif (fallback explicite).
+ const formatSources={docx:existsSync(docx)?'custom':'native',odt:existsSync(odt)?'custom':'native',pdf:pdfFromTemplate?'custom':'native'} as const;
  if(!existsSync(docx))await fs.writeFile(docx,await buildDocx(data.model));
  if(!existsSync(odt))await fs.writeFile(odt,buildOdt(data.model));
  if(!existsSync(pdf))await fs.writeFile(pdf,await buildPdf(data.model));
  const genId=cryptoRandom();const keys={docx:`private/${organizationId}/${path.basename(docx)}`,odt:`private/${organizationId}/${path.basename(odt)}`,pdf:`private/${organizationId}/${path.basename(pdf)}`};
  await Promise.all([[keys.docx,docx],[keys.odt,odt],[keys.pdf,pdf]].map(async([key,local])=>writePrivateObject(String(key),await fs.readFile(String(local)))));
  await query(`insert into generated_documents(id,organization_id,activity_id,quote_id,document_type,template_id,docx_key,odt_key,pdf_key) values($1,$2,$3,$4,$5,$6,$7,$8,$9)`,[genId,organizationId,data.row.activity_id,quoteId,type,(tpl&&pdfFromTemplate)?tpl.id:null,keys.docx,keys.odt,keys.pdf]);
- return {id:genId,keys,row:data.row,templateApplied:!!tpl,templatePdf:pdfFromTemplate};
+ // templateApplied ne vaut que si le PDF servi vient réellement du modèle
+ // personnalisé ; sinon statut « custom-native-fallback » signalé à l'utilisateur.
+ const templateStatus=!tpl?'native':(pdfFromTemplate?'custom-applied':'custom-native-fallback');
+ return {id:genId,keys,row:data.row,templateApplied:templateStatus==='custom-applied',templatePdf:pdfFromTemplate,templateStatus,formatSources};
 }
 
 function cryptoRandom(){return crypto.randomUUID()}

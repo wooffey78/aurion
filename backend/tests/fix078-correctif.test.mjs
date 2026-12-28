@@ -238,7 +238,14 @@ test('correctif 078 · phase F : détection fournisseur par nom normalisé, SIRE
   assert.match(byRow(3).duplicateLabel, /Doublon dans les fichiers importés/);
 
   // Commit : mise à jour de la fiche détectée + création de l’inconnu ; le doublon interne est ignoré.
-  const commit = await mod.app.inject({ method: 'POST', url: '/data-import/commit', headers: { ...auth, 'content-type': 'application/json' }, payload: { records: records.map((r, i) => ({ id: r.id, entity: r.entity, action: i === 0 ? 'update' : r.defaultAction, data: r.data, duplicateOf: r.duplicateOf || '' })) } });
+  // Lot 4 : diff avant/après + sauvegarde du lot + confirmation d'écrasement explicite.
+  const previewBody = JSON.parse(preview.body);
+  assert.equal(byRow(0).importStatus, 'modified', 'fiche existante modifiée signalée');
+  assert.ok(byRow(0).fieldChanges.some(c => c.field === 'email' && c.before === 'commandes@bricolmat.example' && c.after === 'nouveau@bricolmat.example'), 'diff champ par champ avant/après');
+  assert.ok(previewBody.backup.records.some(r => r.id === existingBricolmat), 'sauvegarde avant écrasement fournie');
+  const unconfirmed = await mod.app.inject({ method: 'POST', url: '/data-import/commit', headers: { ...auth, 'content-type': 'application/json' }, payload: { schemaVersion: 1, records: records.map((r, i) => ({ id: r.id, entity: r.entity, action: i === 0 ? 'update' : r.defaultAction, data: r.data, duplicateOf: r.duplicateOf || '' })) } });
+  assert.equal(unconfirmed.statusCode, 400, 'écrasement sans confirmation explicite refusé');
+  const commit = await mod.app.inject({ method: 'POST', url: '/data-import/commit', headers: { ...auth, 'content-type': 'application/json' }, payload: { schemaVersion: 1, confirmOverwrite: true, backupExported: true, records: records.map((r, i) => ({ id: r.id, entity: r.entity, action: i === 0 ? 'update' : r.defaultAction, data: r.data, duplicateOf: r.duplicateOf || '' })) } });
   assert.equal(commit.statusCode, 200, commit.body);
   const outcome = JSON.parse(commit.body);
   console.log('OUTCOME COMMIT:', JSON.stringify(outcome));

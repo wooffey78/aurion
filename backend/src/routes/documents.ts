@@ -218,7 +218,9 @@ export async function documentsRoutes(app:FastifyInstance){
    const buf=await readPrivateObject(String((d.keys as any)[ext]));
    const download=ext!=='pdf'||request.query?.download==='1';   // PDF : aperçu dans le navigateur ; DOCX/ODT : téléchargement
    const name=String(d.row.number||type).replace(/[^A-Za-z0-9_-]/g,'_');
-   return reply.header('Content-Type',contentType('.'+ext)).header('Content-Disposition',`${download?'attachment':'inline'}; filename="${name}.${ext}"`).header('Cache-Control','no-store').header('Content-Security-Policy',"frame-ancestors 'self'").send(buf);
+   // Lot 4 — la source du rendu voyage avec le fichier : l'interface signale un
+   // fallback natif au lieu de laisser croire que le modèle importé est appliqué.
+   return reply.header('Content-Type',contentType('.'+ext)).header('Content-Disposition',`${download?'attachment':'inline'}; filename="${name}.${ext}"`).header('Cache-Control','no-store').header('Content-Security-Policy',"frame-ancestors 'self'").header('X-Aurion-Template-Status',String((d as any).templateStatus||'native')).header('X-Aurion-Template-Source',String((d as any).formatSources?.[ext]||'native')).send(buf);
   }catch(e:any){
    if(e?.message==='NOT_FOUND')return reply.code(404).send({error:'NOT_FOUND',message:'Document introuvable.'});
    request.log.error({err:e},'document generation failed');
