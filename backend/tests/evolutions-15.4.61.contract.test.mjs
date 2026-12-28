@@ -39,9 +39,9 @@ test('2 — la prévision de facturation ne traite plus tous les devis ouverts c
   // month1 = réalisé du mois + moyenne historique (l'ancien nextMonth=open est aboli).
   assert.match(business, /const nextMonth=monthHt\+historicalAverage;/);
   assert.doesNotMatch(business, /const nextMonth=open;/);
-  // La moyenne historique croise paiements détaillés ET factures payées sans ligne de paiement.
+  // Lot 1 : moyenne historique sur paiements datés prouvés uniquement (pas de fantôme).
   assert.match(business, /with cash as \(/);
-  assert.match(business, /and not exists\(select 1 from invoice_payments p2 where p2\.quote_id=q\.id\)/);
+  assert.match(business, /paiements datés prouvés uniquement/);
   assert.match(business, /le mois à venir n’ajoute plus l’intégralité des devis ouverts/);
 });
 
@@ -100,14 +100,12 @@ test('8 — le téléversement de modèles personnels est supprimé (UI, API, ro
   assert.match(documents, /document_templates/);
 });
 
-test('9 — comptabilité croisée : les factures payées sans ligne de paiement alimentent les encarts', () => {
-  // Le moteur mensuel unionne les paiements détaillés et les factures payées (Excel, saisie directe).
+test('9 — comptabilité : legacy sans ligne signalé, jamais compté en encaissé', () => {
   assert.match(accounting, /collectedPaymentsCte/); assert.match(accounting, /payment_rows as \(/);
-  assert.match(collected, /q\.payment_status in \('paid','partially_paid'\) and coalesce\(q\.amount_paid,0\)>0/);
-  assert.match(collected, /not exists\(select 1 from invoice_payments p2 where p2\.quote_id=q\.id\)/);
-  assert.match(collected, /coalesce\(q\.paid_at,q\.updated_at,q\.created_at\) paid_at/);
-  // « Factures encaissées » utilise la même union (jamais de double comptage).
-  assert.match(business, /select count\(distinct quote_id\)::int n from \(/);
+  assert.match(collected, /unreconciledLegacyCte/);
+  assert.match(collected, /legacyUnreconciledWarning/);
+  // « Factures encaissées » : paiements prouvés de l'activité active uniquement.
+  assert.match(business, /select count\(distinct q\.id\)::int n/);
   // La synchronisation des encarts transmet l'activité sélectionnée (fini l'écrasement par une autre activité).
   assert.match(syncjs, /aurion\.activeActivityId/);
   assert.match(syncjs, /'x-aurion-activity-id':activityId/);

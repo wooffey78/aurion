@@ -8,6 +8,8 @@ import{storageSection,bindStorage}from'./storage.js';
 
 const F=(id,label,val='',extra='')=>`<label class="field"><span>${label}</span><input id="${id}" value="${e(val)}" ${extra}${/placeholder=/.test(extra)?'':` placeholder="Saisissez ${e(label.toLowerCase())}…"`}></label>`;
 const v=(m,id)=>m.querySelector('#'+id)?.value.trim()??'';
+const rate3=v=>{const n=Number(String(v??'').replace(',','.'));return Number.isFinite(n)?Math.sign(n)*Math.round(Math.abs(n)*1000+1e-9)/1000:0};
+const rateLabel=v=>rate3(v).toLocaleString('fr-FR',{maximumFractionDigits:3})+' %';
 
 const CONFIGURATION_QUESTIONS=[
   ['parts','Pièces et fournitures dans les devis','Activer la gestion des pièces et fournitures.'],
@@ -41,7 +43,7 @@ const configurationSection=()=>{
 
 const renderContributions=(rows=[])=>!rows.length
   ?'<div class="empty">Aucune cotisation détaillée détectée pour cette forme juridique.</div>'
-  :`<div class="section-title"><h3>Cotisations détectées</h3><span class="pill">Automatique</span></div>${rows.map(r=>`<div class="fiscal-contribution-row"><div><b>${e(r.name)}</b><small>${e(r.basis||'')} · ${e(r.source||'')}</small></div><strong>${r.rate===null||r.rate===undefined?'Selon le revenu / la rémunération':Number(r.rate).toLocaleString('fr-FR',{maximumFractionDigits:4})+' %'}</strong></div>`).join('')}`;
+  :`<div class="section-title"><h3>Cotisations détectées</h3><span class="pill">Automatique</span></div>${rows.map(r=>`<div class="fiscal-contribution-row"><div><b>${e(r.name)}</b><small>${e(r.basis||'')} · ${e(r.source||'')}</small></div><strong>${r.rate===null||r.rate===undefined?'Selon le revenu / la rémunération':rateLabel(r.rate)}</strong></div>`).join('')}`;
 
 const manualInput=(id,label,placeholder,extra='')=>`<label class="field"><span>${label}</span><input id="${id}" placeholder="${placeholder}" ${extra}></label>`;
 
@@ -95,7 +97,7 @@ const activityForm=(a={},profiles=[])=>{
 
 const fillActivityValues=(m,a={})=>{
   const set=(id,val)=>{const el=m.querySelector('#'+id);if(el)el.value=val??''};
-  set('name',a.name);set('description',a.description);set('vatRate',a.vat_rate);set('urssafRate',a.urssaf_rate);set('quoteValidityDays',a.quote_validity_days??30);set('paymentTerms',a.payment_terms);set('insuranceInfo',a.insurance_info);set('mediatorInfo',a.mediator_info);set('legalNotes',a.legal_notes);set('defaultPartCoefficientPercent',a.default_part_coefficient_percent);set('defaultLaborCoefficientPercent',a.default_labor_coefficient_percent);set('marginMinPercent',a.margin_min_percent);
+  set('name',a.name);set('description',a.description);set('vatRate',a.vat_rate==null?'':rate3(a.vat_rate));set('urssafRate',a.urssaf_rate==null?'':rate3(a.urssaf_rate));set('quoteValidityDays',a.quote_validity_days??30);set('paymentTerms',a.payment_terms);set('insuranceInfo',a.insurance_info);set('mediatorInfo',a.mediator_info);set('legalNotes',a.legal_notes);set('defaultPartCoefficientPercent',a.default_part_coefficient_percent);set('defaultLaborCoefficientPercent',a.default_labor_coefficient_percent);set('marginMinPercent',a.margin_min_percent);
 };
 
 const activityBody=(m,a={})=>{
@@ -161,7 +163,7 @@ export const view=()=>{
   ${configurationSection()}
   <section class="panel stack settings-section" id="settings-activities" data-settings-text="activités métiers fiscalité facturation tarification coefficients médiateur médiation consommation mentions légales assurance">
     <div class="section-title"><div><h2>4 · Activités et calculs métier</h2><small>Chaque activité conserve ses paramètres propres ; les informations juridiques de l’entreprise ne sont jamais dupliquées.</small></div><button class="btn secondary" id="add-activity">+ Ajouter une activité</button></div>
-    ${S.activities.map(a=>`<div class="activity-row"><div><b>${e(a.name)}</b><small>${e(a.description||'')} · TVA ${a.vat_rate??'—'} % · Cotisations ${a.urssaf_rate==null?'à configurer':a.urssaf_rate+' %'}</small></div><div class="button-row"><button class="btn ${a.id===getActiveActivity()?'primary':'secondary'} small switch-activity" data-id="${a.id}">${a.id===getActiveActivity()?'Active':'Activer'}</button><button class="btn secondary small edit-activity" data-id="${a.id}">${a.configuration_defined?'Modifier':'Définir'}</button><button class="btn danger small del-activity" data-id="${a.id}">Supprimer</button></div></div>`).join('')||'<div class="empty">Aucune activité configurée.</div>'}
+    ${S.activities.map(a=>`<div class="activity-row"><div><b>${e(a.name)}</b><small>${e(a.description||'')} · TVA ${a.vat_rate==null?'—':rateLabel(a.vat_rate)} · Cotisations ${a.urssaf_rate==null?'à configurer':rateLabel(a.urssaf_rate)}</small></div><div class="button-row"><button class="btn ${a.id===getActiveActivity()?'primary':'secondary'} small switch-activity" data-id="${a.id}">${a.id===getActiveActivity()?'Active':'Activer'}</button><button class="btn secondary small edit-activity" data-id="${a.id}">${a.configuration_defined?'Modifier':'Définir'}</button><button class="btn danger small del-activity" data-id="${a.id}">Supprimer</button></div></div>`).join('')||'<div class="empty">Aucune activité configurée.</div>'}
   </section>
   <section class="panel stack settings-section" id="settings-signature" data-settings-text="signature e-mail courriel identité envoi devis factures professionnel">
     <div class="section-title"><div><h2>5 · Signature d’e-mail professionnelle</h2><small>Signature de message, sans valeur de signature électronique juridique. Elle n’est pas ajoutée aux messages de sécurité.</small></div></div>

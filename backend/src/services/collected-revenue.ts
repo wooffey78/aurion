@@ -1,12 +1,12 @@
-// Lot 2 (14/12/2026) — SOURCE UNIQUE de l'encaissé (comptabilité de trésorerie micro).
+// Lot 1 documents/comptabilité (28/12/2026) — SOURCE UNIQUE de l'encaissé.
 //
-// Avant : trois définitions coexistaient. monthlyAccounting croisait paiements détaillés
-// et factures payées sans ligne, tandis que le PDF comptable, le livre des recettes/FEC
-// et le rapport mensuel ne lisaient que invoice_payments (facture payée sans ligne = 0 €
-// là, plein montant ici). Tous les agrégats d'encaissement doivent désormais passer par
-// collectedPaymentsCte() : paiements détaillés ∪ factures paid/partially_paid SANS ligne
-// (montant amount_paid, date paid_at puis updated_at/created_at), factures uniquement,
-// annulées/void/deleted exclues. Une facture avec lignes n'est jamais comptée deux fois.
+// Vérité comptable = événements de paiement datés (invoice_payments) uniquement.
+// Une facture marquée paid/partially_paid avec amount_paid > 0 mais SANS ligne
+// invoice_payments n'est PAS un encaissement prouvé : l'ancien fallback la comptait
+// (encaissement fantôme, ex. 130 €). Elle est désormais exclue de tous les agrégats
+// d'encaissement et signalée comme montant legacy non rapproché
+// (unreconciledLegacyCte / legacyUnreconciledWarning) jusqu'à saisie du paiement réel.
+// Aucune donnée n'est supprimée ni réécrite : statut et amount_paid restent en base.
 
 export const CANCELLED_SQL = `'canceled','cancelled','annulé','annule','void','deleted'`;
 
@@ -26,7 +26,7 @@ const QUOTE_COLS = `q.id quote_id,q.organization_id,q.activity_id,q.number invoi
   q.labor_internal_cost_ht,q.purchase_vat_mode,q.purchase_vat_rate,q.contribution_snapshot,q.urssaf_rate,
   q.activity_category,q.coefficient_basis,q.coefficient_unit,q.coefficient_value,q.part_coefficient_percent`;
 
-/** CTE `collected_payments` : une ligne par encaissement daté (source unique). */
+/** CTE `collected_payments` : une ligne par encaissement daté prouvé (source unique). */
 export function collectedPaymentsCte(opts: CollectedCteOptions): string {
   const act = opts.activity
     ? (opts.activityNullable
@@ -39,15 +39,71 @@ export function collectedPaymentsCte(opts: CollectedCteOptions): string {
      select p.id payment_id,p.amount,p.paid_at,p.payment_method,${QUOTE_COLS}
      from invoice_payments p join quotes q on q.id=p.quote_id
      where ${where}
-     union all
-     select null::uuid payment_id,q.amount_paid amount,
-            coalesce(q.paid_at,q.updated_at,q.created_at) paid_at,
-            'enregistré sans détail' payment_method,${QUOTE_COLS}
+   )`;
+}
+
+/**
+ * CTE `unreconciled_legacy` : factures paid/partially_paid avec amount_paid > 0 mais
+ * aucune ligne invoice_payments. Traitement legacy EXPLICITE et traçable : jamais
+ * comptées en encaissé, toujours signalées (montant + nombre) pour rapprochement.
+ */
+export function unreconciledLegacyCte(opts: CollectedCteOptions): string {
+  const act = opts.activity
+    ? (opts.activityNullable
+      ? `and (${opts.activity}::uuid is null or q.activity_id=${opts.activity}::uuid)`
+      : `and q.activity_id=${opts.activity}`)
+    : '';
+  return `unreconciled_legacy as (
+     select q.id quote_id,q.number invoice_number,q.activity_id,q.amount_paid amount,
+            coalesce(q.paid_at,q.updated_at,q.created_at) legacy_at
      from quotes q
-     where ${where}
+     where q.organization_id=${opts.org} ${act} and q.document_type='invoice'
+       and lower(coalesce(q.status,'')) not in (${CANCELLED_SQL})
        and q.payment_status in ('paid','partially_paid') and coalesce(q.amount_paid,0)>0
        and not exists(select 1 from invoice_payments p2 where p2.quote_id=q.id)
    )`;
+}
+
+export function legacyUnreconciledWarning(count: number, amount: number): string | null {
+  if (!(count > 0) || !(amount > 0)) return null;
+  const eur = roundToCent(amount).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `${count} facture(s) marquée(s) réglée(s) sans paiement enregistré (${eur} € non rapprochés) : ce montant n’est pas compté en encaissé. Enregistrez le paiement réel (date et moyen) pour le rapprocher.`;
+}
+
+/** Arrondi monétaire au centime (demi-loin-de-zéro), sans résidu flottant affiché. */
+export function roundToCent(value: unknown): number {
+  const n = Number(value || 0);
+  if (!Number.isFinite(n)) return 0;
+  return Math.sign(n) * Math.round(Math.abs(n) * 100 + 1e-9) / 100;
+}
+
+/** HT reconstruit depuis un TTC : arrondi au centime, TVA = TTC − HT (jamais de résidu). */
+export function htFromTtc(ttc: unknown, vatRatePercent: unknown): { ht: number; vat: number } {
+  const total = roundToCent(ttc);
+  const rate = normalizeRatePercent(vatRatePercent);
+  const ht = roundToCent(total / (1 + rate / 100));
+  return { ht, vat: roundToCent(total - ht) };
+}
+
+/**
+ * Taux en pourcentage normalisé à la précision métier (millième de point, pas des
+ * champs step=0.001) : 25.7900009 → 25.79, 25.8 → 25.8. Addition en millièmes
+ * entiers : 25,6 + 0,2 = 25,8 exactement, jamais 25.800000000000004.
+ */
+export function normalizeRatePercent(value: unknown): number {
+  const n = Number(String(value ?? '').replace(',', '.'));
+  if (!Number.isFinite(n)) return 0;
+  return Math.sign(n) * Math.round(Math.abs(n) * 1000 + 1e-9) / 1000;
+}
+
+export function sumRatePercents(values: Iterable<unknown>): number {
+  let milli = 0;
+  for (const v of values) milli += Math.round(normalizeRatePercent(v) * 1000);
+  return milli / 1000;
+}
+
+export function formatRatePercent(value: unknown): string {
+  return normalizeRatePercent(value).toLocaleString('fr-FR', { maximumFractionDigits: 3 }) + ' %';
 }
 
 /** Coût km INTERNE (jamais facturé) : km × taux interne dès qu'il est renseigné, quel que
