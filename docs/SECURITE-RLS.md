@@ -97,4 +97,7 @@ s'appliquent pleinement. Les tables d'identité pré-tenant listées plus haut
 restent hors RLS par conception. Preuve : test d'intégration
 « RLS lot 6 (137) » dans `backend/tests/tenant-isolation.rls.test.mjs`
 (organisations A/B, absence de contexte, rôle runtime), exécuté en CI quality
-sur PostgreSQL jetable — jamais sur la production.
+sur PostgreSQL jetable — jamais sur la production. Le test d'intégration 057
+insère désormais son adresse d'essai dans `platform_admin_allowlist` via le
+pool d'administration (le runtime ne peut plus s'y ajouter, c'est l'objet
+même de la migration 137).
