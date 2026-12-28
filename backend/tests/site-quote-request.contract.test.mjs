@@ -100,7 +100,9 @@ test('132 répare le canal même si organisation créée après les seeds', () =
   assert.match(m132, /wooffey78mlj85@gmail\.com/);
   assert.match(m132, /88848569500033/);
   assert.match(m132, /active=true/);
-  assert.match(profile, /contact_phone=excluded\.contact_phone,\s+active=true/);
+  // Lot 5 (point 6) : le ré-amorçage ne remplit que le vide (coalesce/nullif),
+  // il n'écrase plus un contact modifié dans Paramètres ; le canal reste actif.
+  assert.match(profile, /contact_phone=coalesce\(nullif\(site_channels\.contact_phone,''\),excluded\.contact_phone\),\s+active=true/);
   assert.match(route, /88848569500033/);
   assert.match(mail, /platformMailSettings/);
   assert.match(mail, /via: 'platform'/);
