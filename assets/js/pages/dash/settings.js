@@ -107,10 +107,13 @@ const activityBody=(m,a={})=>{
   const value=id=>m.querySelector('#'+id)?.value.trim()??'';
   const numOrUndefined=id=>{const raw=value(id);return raw===''?undefined:Number(raw)};
   const vat=m.querySelector('#vatRate'),social=m.querySelector('#urssafRate');
+  const publicEmailValue=value('publicEmail');
   return {
     profileCode:m.querySelector('#profileCode')?.value||a.profile_code||'',
     name:value('name')||a.name||'',
-    publicEmail:value('publicEmail'),
+    // Vide à la création ou inchangé vide : champ omis (aucun canal fantôme).
+    // Vide alors qu'une adresse existait : '' explicite = effacement demandé.
+    publicEmail:publicEmailValue||(a.public_email?'':undefined),
     description:value('description')||a.description||null,
     legalForm:S.company?.legal_form||a.legal_form||null,
     vatRate:numOrUndefined('vatRate')??(a.vat_rate==null?undefined:Number(a.vat_rate)),
@@ -367,7 +370,7 @@ export function bind(){
   all('.switch-activity').forEach(b=>b.onclick=async()=>{setActiveActivity(b.dataset.id);await hooks.refresh('settings')});
   all('.edit-activity').forEach(b=>b.onclick=async()=>{
     const a=S.activities.find(x=>x.id===b.dataset.id);const pf=await api.profiles().catch(()=>[]);
-    const m=modalForm('Modifier l’activité',activityForm(a,pf),async modal=>{await api.updateActivity(a.id,activityBody(modal));await hooks.refresh('settings')});
+    const m=modalForm('Modifier l’activité',activityForm(a,pf),async modal=>{await api.updateActivity(a.id,activityBody(modal,a));await hooks.refresh('settings')});
     fillActivityValues(m,a);wireFiscal(m,[]);wireActivityDetection(m,a);
   });
   all('.del-activity').forEach(b=>b.onclick=()=>confirmDelete('Supprimer cette activité et son catalogue (prestations, pièces, fournisseurs, garanties) ? Impossible si elle contient encore des clients, devis ou rendez-vous.',()=>api.deleteActivity(b.dataset.id),'Activité supprimée'));

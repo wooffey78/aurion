@@ -19,11 +19,30 @@ test('point 6 — e-mail public par activité, validé, scopé tenant, jamais é
   assert.match(business, /site_channels sc where sc\.activity_id=activities\.id and sc\.organization_id=\$1/);
   assert.match(business, /saveActivityPublicEmail\(r\.auth!\.organizationId,id,b\.publicEmail\)/);
   const profile = read('backend/src/services/business-profile.ts');
-  assert.match(profile, /contact_email=coalesce\(nullif\(site_channels\.contact_email,''\),excluded\.contact_email\)/);
+  // Ré-amorçage : l'e-mail seed n'est écrit qu'à la création du canal ; un
+  // effacement volontaire (NULL) n'est jamais réinjecté par un coalesce.
+  assert.doesNotMatch(profile, /contact_email=coalesce/);
+  assert.match(profile, /existingChannel/);
+  assert.match(profile, /where organization_id=\$1 and activity_id=\$2/);
+  // Aucune réaffectation de canal par collision de code, ni canal fantôme :
+  // recherche par (organization_id, activity_id), création en do nothing,
+  // effacement sans canal existant = aucune écriture.
+  for (const src of [business, read('backend/src/routes/settings.ts')]) {
+    assert.doesNotMatch(src, /on conflict\(organization_id,code\) do update set activity_id/);
+    assert.match(src, /from site_channels where organization_id=\$1 and activity_id=\$2/);
+    assert.match(src, /on conflict\(organization_id,code\) do nothing/);
+  }
+  assert.match(business, /if \(email === null\) return; \/\/ effacement sans canal existant/);
+  // PATCH : propriété (404) avant validation publicEmail (400).
+  const patch = business.slice(business.indexOf("app.patch('/activities/:id'"));
+  assert.ok(patch.indexOf('owned') < patch.indexOf('normalizePublicEmail'), '404 avant 400');
   const settings = read('assets/js/pages/dash/settings.js');
   assert.match(settings, /E-mail public de l’activité/);
   assert.match(settings, /Distincte de l’e-mail de connexion et de l’adresse d’envoi SMTP/);
-  assert.match(settings, /publicEmail:value\('publicEmail'\)/);
+  // Front : vide sans adresse préalable = champ omis ; vide après adresse = '' explicite.
+  assert.doesNotMatch(settings, /publicEmail:value\('publicEmail'\)/);
+  assert.match(settings, /publicEmail:publicEmailValue\|\|\(a\.public_email\?'':undefined\)/);
+  assert.match(settings, /activityBody\(modal,a\)/);
 });
 
 test('point 9 — signature : chargement bloquant, pas de valeur fictive, aperçu persisté, e-mail public', () => {
@@ -37,6 +56,10 @@ test('point 9 — signature : chargement bloquant, pas de valeur fictive, aperç
   assert.match(signature, /publicEmail\?: string/);
   assert.match(signature, /loadSignature\(orgId: string, activityId\?: string \| null\)/);
   assert.match(signature, /sc\.contact_email from site_channels/);
+  // Choix par défaut : jamais un canal fantôme (e-mail null/vide filtré), et
+  // l'e-mail d'activité n'est pas figé dans le texte stocké de la signature.
+  assert.match(signature, /sc\.contact_email is not null and btrim\(sc\.contact_email\)<>''/);
+  assert.match(signature, /const stored = \{ \.\.\.normalized, publicEmail: '' \}/);
   const route = read('backend/src/routes/settings.ts');
   assert.match(route, /publicEmail: short\(254\)/);
 });
@@ -48,6 +71,10 @@ test('point 11 — prévisions entières, libellés selon régime, bascule non d
   assert.match(other, /franchise en base, sans TVA facturée/);
   assert.match(other, /Entrées estimées \(TTC\)/); // régime standard inchangé
   assert.match(other, /data-horizon-toggle\]:not\(\[data-bound\]\)/);
+  // Bascule reliée après chaque injection async (accueil + trésorerie).
+  assert.match(other, /function bindHorizonToggle\(root=document\)/);
+  assert.match(other, /bindHorizonToggle\(forecastRoot\)/);
+  assert.match(other, /bindHorizonToggle\(root\);bindForecastFixedCosts\(root,'treasury'/);
   assert.match(other, /Encaissé ce mois \(franchise en base\)/);
 });
 

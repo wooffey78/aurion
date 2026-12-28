@@ -34,9 +34,28 @@ export async function settingsRoutes(app: FastifyInstance) {
       if (!activityId) return reply.code(400).send({ error: 'INVALID_INPUT', message: "Sélectionnez l'activité pour enregistrer son e-mail public." });
       const a = (await query('select code,name from activities where id=$1 and organization_id=$2', [activityId, org])).rows[0];
       if (!a) return reply.code(404).send({ error: 'NOT_FOUND' });
-      await query(`insert into site_channels(organization_id,activity_id,code,label,contact_email,active) values($1,$2,$3,$4,$5,true)
-        on conflict(organization_id,code) do update set activity_id=excluded.activity_id,contact_email=excluded.contact_email,updated_at=now()`,
-        [org, activityId, String(a.code || activityId).slice(0, 40), String(a.name || 'Activité').slice(0, 120), email || null]);
+      // Même règle que business.ts : recherche par (organization_id,
+      // activity_id), jamais de réaffectation par collision de code, et un
+      // e-mail vide sans canal existant ne crée pas de canal fantôme.
+      const existing = (await query('select id from site_channels where organization_id=$1 and activity_id=$2 order by active desc,updated_at desc limit 1', [org, activityId])).rows[0];
+      if (existing) {
+        await query('update site_channels set contact_email=$1,updated_at=now() where id=$2 and organization_id=$3 and activity_id=$4', [email || null, existing.id, org, activityId]);
+      } else if (email) {
+        const base = (String(a.code || '').trim() || 'activity').slice(0, 40);
+        const suffix = String(activityId).replace(/-/g, '');
+        const candidates = [base, `${base.slice(0, 31)}-${suffix.slice(0, 8)}`, `${base.slice(0, 27)}-${suffix.slice(0, 12)}`, `activity-${suffix.slice(0, 31)}`];
+        for (const code of [...new Set(candidates)]) {
+          const inserted = await query(`insert into site_channels(organization_id,activity_id,code,label,contact_email,active) values($1,$2,$3,$4,$5,true)
+            on conflict(organization_id,code) do nothing returning id`,
+            [org, activityId, code.slice(0, 40), String(a.name || 'Activité').slice(0, 120), email]);
+          if (inserted.rows[0]) break;
+          const raced = (await query('select id from site_channels where organization_id=$1 and activity_id=$2 order by active desc,updated_at desc limit 1', [org, activityId])).rows[0];
+          if (raced) {
+            await query('update site_channels set contact_email=$1,updated_at=now() where id=$2 and organization_id=$3 and activity_id=$4', [email, raced.id, org, activityId]);
+            break;
+          }
+        }
+      }
     }
     const current = await loadSignature(org, activityId || null);
     await saveSignature(org, { ...(current || { enabled: true }), ...Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)) } as any);

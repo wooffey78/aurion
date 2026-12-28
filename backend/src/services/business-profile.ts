@@ -124,22 +124,51 @@ export async function bootstrapBusinessProfile(organizationId: string, actorUser
       );
     }
 
-    const channel = (await adminQuery(
-      `insert into site_channels(organization_id,activity_id,code,label,public_origin,contact_email,contact_phone,active)
-       values($1,$2,$3,$4,$5,$6,$7,true)
-       on conflict(organization_id,code) do update set
-         activity_id=excluded.activity_id,
-         label=excluded.label,
-         -- Lot 5 (point 6) : un e-mail public modifié dans Paramètres n'est
-         -- jamais écrasé par un ré-amorçage ; le seed ne remplit que le vide.
-         public_origin=coalesce(nullif(site_channels.public_origin,''),excluded.public_origin),
-         contact_email=coalesce(nullif(site_channels.contact_email,''),excluded.contact_email),
-         contact_phone=coalesce(nullif(site_channels.contact_phone,''),excluded.contact_phone),
-         active=true,
-         updated_at=now()
-       returning id`,
-      [organizationId, activity.id, seed.code, seed.name, seed.origin, seed.email, BUSINESS_IDENTITY.phone],
+    // Lot 5 (point 6) : le canal est recherché par (organization_id,
+    // activity_id), jamais réaffecté par collision de code. L'e-mail du seed
+    // n'est écrit qu'à la CRÉATION du canal : un canal existant conserve son
+    // contact_email tel quel, y compris NULL (effacement volontaire dans
+    // Paramètres) — un ré-amorçage ne réinjecte donc jamais l'adresse seed.
+    const existingChannel = (await adminQuery(
+      'select id from site_channels where organization_id=$1 and activity_id=$2 order by active desc,updated_at desc limit 1',
+      [organizationId, activity.id],
     )).rows[0];
+    let channel: any;
+    if (existingChannel) {
+      channel = (await adminQuery(
+        `update site_channels set
+           label=$2,
+           public_origin=coalesce(nullif(public_origin,''),$3),
+           contact_phone=coalesce(nullif(contact_phone,''),$4),
+           active=true,
+           updated_at=now()
+         where id=$1 and organization_id=$5 and activity_id=$6
+         returning id`,
+        [existingChannel.id, seed.name, seed.origin, BUSINESS_IDENTITY.phone, organizationId, activity.id],
+      )).rows[0];
+    } else {
+      // Création : code du seed, puis variantes suffixées si le code est déjà
+      // pris par un canal d'une autre activité (« on conflict do nothing »,
+      // jamais de vol ni de réaffectation).
+      const suffix = String(activity.id).replace(/-/g, '');
+      const candidates = [seed.code, `${seed.code.slice(0, 31)}-${suffix.slice(0, 8)}`, `${seed.code.slice(0, 27)}-${suffix.slice(0, 12)}`];
+      for (const code of [...new Set(candidates)]) {
+        channel = (await adminQuery(
+          `insert into site_channels(organization_id,activity_id,code,label,public_origin,contact_email,contact_phone,active)
+           values($1,$2,$3,$4,$5,$6,$7,true)
+           on conflict(organization_id,code) do nothing
+           returning id`,
+          [organizationId, activity.id, code.slice(0, 40), seed.name, seed.origin, seed.email, BUSINESS_IDENTITY.phone],
+        )).rows[0];
+        if (channel) break;
+        const raced = (await adminQuery(
+          'select id from site_channels where organization_id=$1 and activity_id=$2 order by active desc,updated_at desc limit 1',
+          [organizationId, activity.id],
+        )).rows[0];
+        if (raced) { channel = raced; break; }
+      }
+      if (!channel) throw new Error('SITE_CHANNEL_SEED_FAILED');
+    }
 
     activities.push({
       id: String(activity.id),

@@ -202,14 +202,42 @@ export function normalizePublicEmail(value: unknown): string | null | undefined 
   return email;
 }
 async function saveActivityPublicEmail(org: string, activityId: string, value: unknown) {
+  // undefined = champ absent : ne rien toucher. null = effacement explicite
+  // (chaîne vide envoyée) : ne mettre à jour que le canal EXISTANT de cette
+  // activité, sans jamais créer de canal fantôme actif sans e-mail.
   const email = normalizePublicEmail(value);
   if (email === undefined) return;
   const a = (await query('select code,name from activities where id=$1 and organization_id=$2', [activityId, org])).rows[0];
   if (!a) return;
-  await query(`insert into site_channels(organization_id,activity_id,code,label,contact_email,active)
-    values($1,$2,$3,$4,$5,true)
-    on conflict(organization_id,code) do update set activity_id=excluded.activity_id,contact_email=excluded.contact_email,updated_at=now()
-    where site_channels.organization_id=$1`, [org, activityId, String(a.code || activityId).slice(0, 40), String(a.name || 'Activité').slice(0, 120), email]);
+  // Recherche par (organization_id, activity_id) : une mise à jour d'e-mail ne
+  // réaffecte jamais un canal d'une autre activité (collision de code).
+  const existing = (await query('select id from site_channels where organization_id=$1 and activity_id=$2 order by active desc,updated_at desc limit 1', [org, activityId])).rows[0];
+  if (existing) {
+    await query('update site_channels set contact_email=$1,updated_at=now() where id=$2 and organization_id=$3 and activity_id=$4', [email, existing.id, org, activityId]);
+    return;
+  }
+  if (email === null) return; // effacement sans canal existant : rien à créer
+  // Création : code NOT NULL unique par organisation. On tente le code de
+  // l'activité, puis des variantes suffixées par l'id d'activité, en
+  // « on conflict do nothing » : un canal existant (autre activité) n'est
+  // jamais volé ni réaffecté.
+  const base = (String(a.code || '').trim() || 'activity').slice(0, 40);
+  const suffix = String(activityId).replace(/-/g, '');
+  const candidates = [base, `${base.slice(0, 31)}-${suffix.slice(0, 8)}`, `${base.slice(0, 27)}-${suffix.slice(0, 12)}`, `activity-${suffix.slice(0, 31)}`];
+  for (const code of [...new Set(candidates)]) {
+    const inserted = await query(`insert into site_channels(organization_id,activity_id,code,label,contact_email,active)
+      values($1,$2,$3,$4,$5,true)
+      on conflict(organization_id,code) do nothing
+      returning id`, [org, activityId, code.slice(0, 40), String(a.name || 'Activité').slice(0, 120), email]);
+    if (inserted.rows[0]) return;
+    // Conflit de code : si un canal de CETTE activité vient d'apparaître
+    // (création concurrente), le mettre à jour ; sinon essayer le code suivant.
+    const raced = (await query('select id from site_channels where organization_id=$1 and activity_id=$2 order by active desc,updated_at desc limit 1', [org, activityId])).rows[0];
+    if (raced) {
+      await query('update site_channels set contact_email=$1,updated_at=now() where id=$2 and organization_id=$3 and activity_id=$4', [email, raced.id, org, activityId]);
+      return;
+    }
+  }
 }
 const interventionCreateInputSchema = z.object({
   activityId: optionalUuid,
@@ -1036,14 +1064,20 @@ export async function businessRoutes(app:FastifyInstance){
     return {added:outcome.added,alreadyPresent:outcome.alreadyPresent,totals:outcome.totals,profile:profile.code};
   });
   app.patch('/activities/:id',async(r,reply)=>{
+    const params=activityParamsSchema.safeParse(r.params);
+    if(!params.success)return reply.code(400).send({error:'INVALID_INPUT'});
+    const id=params.data.id;
+    // Propriété d'abord : une activité d'autrui (ou inexistante) répond 404
+    // avant toute validation du corps (publicEmail, forme juridique…), pour
+    // ne pas révéler d'information sur une activité hors organisation.
+    const owned=await query('select id from activities where id=$1 and organization_id=$2',[id,r.auth!.organizationId]);
+    if(!owned.rowCount)return reply.code(404).send({error:'NOT_FOUND'});
     const parsed=activityPatchInputSchema.safeParse(r.body||{});
     if(!parsed.success)return reply.code(400).send({error:'INVALID_INPUT'});
     // Bloc 7 : la forme juridique attachée à l'activité de l'entrepreneur reste une entreprise individuelle.
     const activityLegalForm=String((parsed.data as any).legalForm||'').trim();
     if(activityLegalForm&&!isOwnerLegalFormAllowed(activityLegalForm))return reply.code(422).send({error:'LEGAL_FORM_OUT_OF_SCOPE',message:OWNER_LEGAL_FORM_REFUSAL});
-    const params=activityParamsSchema.safeParse(r.params);
-    if(!params.success)return reply.code(400).send({error:'INVALID_INPUT'});
-    const b:any=parsed.data,id=params.data.id;
+    const b:any=parsed.data;
     try{normalizePublicEmail(b.publicEmail)}catch(e:any){return reply.code(400).send({error:'INVALID_INPUT',message:e.message})}
     let urssafRate:any=null,vatRate:number|null=null,marginMinPercent:number|null=null,partCoefficient:number|null=null,laborCoefficient:number|null=null;
     try{

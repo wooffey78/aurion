@@ -73,6 +73,21 @@ export async function forecastPanelMarkup(prefix,documents=S.quotes,activity=act
   +'</section>';
 }
 
+// Bascule tableau ⇄ graphique de l'horizon. À appeler après CHAQUE injection
+// du panneau (accueil et trésorerie injectent en async, après le bind initial) ;
+// la garde data-bound évite tout double branchement.
+function bindHorizonToggle(root=document){
+  (root||document).querySelectorAll('[data-horizon-toggle]:not([data-bound])').forEach(btn=>{btn.dataset.bound='1';btn.addEventListener('click',()=>{
+    const panel=btn.closest('[data-forecast-panel]');if(!panel)return;
+    const table=panel.querySelector('.forecast-table-wrap'),chart=panel.querySelector('.forecast-chart-wrap');
+    if(!table)return;
+    const showChart=!table.hidden;
+    table.hidden=showChart;if(chart)chart.hidden=!showChart;
+    btn.textContent=showChart?'Tableau':'Graphique';
+    btn.setAttribute('aria-pressed',String(showChart));
+  })});
+}
+
 function bindForecastFixedCosts(root, prefix, documents=S.quotes, activity=active()) {
   const button=root?.querySelector('[data-edit-forecast-fixed-costs]');
   if(!button)return;
@@ -142,14 +157,7 @@ document.querySelector('#journal-send-emails')?.addEventListener('click',async()
   }catch(x){toast(x.message||'Envoi impossible : vérifiez la messagerie dans Paramètres.','error');const b2=document.querySelector('#journal-send-emails');if(b2){b2.disabled=false;b2.textContent='Envoyer'}}
 });
 // 15.4.67 — « Horizon » : bascule tableau ⇄ graphique au simple clic (accueil et trésorerie).
-document.querySelectorAll('[data-horizon-toggle]:not([data-bound])').forEach(btn=>{btn.dataset.bound='1';btn.addEventListener('click',()=>{
-  const panel=btn.closest('[data-forecast-panel]');if(!panel)return;
-  const table=panel.querySelector('.forecast-table-wrap'),chart=panel.querySelector('.forecast-chart-wrap');
-  const showChart=!table.hidden;
-  table.hidden=showChart;if(chart)chart.hidden=!showChart;
-  btn.textContent=showChart?'Tableau':'Graphique';
-  btn.setAttribute('aria-pressed',String(showChart));
-})});
+bindHorizonToggle(document);
 // Les lignes récentes ouvrent le PDF authentifié; les groupes sont visibles au premier affichage.
 document.querySelectorAll('[data-recent-doc]').forEach(btn=>btn.addEventListener('click',()=>openDoc(btn.dataset.recentKind,btn.dataset.recentDoc,'pdf','view')));
 // 15.4.67 — « Derniers documents » : factures et devis regroupés, sous-menus dépliables au clic.
@@ -159,7 +167,7 @@ document.querySelectorAll('.doc-group-toggle').forEach(btn=>btn.addEventListener
   list.hidden=!open;btn.setAttribute('aria-expanded',String(open));
   btn.querySelector('.doc-group-caret')&&(btn.querySelector('.doc-group-caret').textContent=open?'▴':'▾');
 }));
-const forecastRoot=document.querySelector('#home-forecast-root');if(forecastRoot){try{forecastRoot.innerHTML=await forecastPanelMarkup('home',S.quotes,active());bindForecastFixedCosts(forecastRoot,'home',S.quotes,active())}catch(x){forecastRoot.innerHTML='<section class="panel"><p class="error">'+e(x.message||'Calcul du prévisionnel impossible.')+'</p></section>'}}document.querySelector('#reset-time-metrics')?.addEventListener('click',async()=>{const current=active()||{};if(!current.id){toast('Sélectionnez d’abord une activité : la remise à zéro ne peut pas porter sur toutes les activités à la fois.','error');return}
+const forecastRoot=document.querySelector('#home-forecast-root');if(forecastRoot){try{forecastRoot.innerHTML=await forecastPanelMarkup('home',S.quotes,active());bindHorizonToggle(forecastRoot);bindForecastFixedCosts(forecastRoot,'home',S.quotes,active())}catch(x){forecastRoot.innerHTML='<section class="panel"><p class="error">'+e(x.message||'Calcul du prévisionnel impossible.')+'</p></section>'}}document.querySelector('#reset-time-metrics')?.addEventListener('click',async()=>{const current=active()||{};if(!current.id){toast('Sélectionnez d’abord une activité : la remise à zéro ne peut pas porter sur toutes les activités à la fois.','error');return}
     // Portée explicite : SEULES les sessions de l’activité affichée sont supprimées.
     if(!await askConfirm({title:'Remettre à zéro les compteurs ?',message:`Cette action remet à zéro le compteur Temps économisé de l’activité affichée « ${current.name||'activité sélectionnée'} » : les sessions concernées sont exclues du calcul, mais leur historique est conservé pour l’audit, les statistiques et le suivi des chantiers. Les sessions des autres activités sont conservées et restent comptabilisées.`,confirmLabel:'Remettre à zéro cette activité',danger:true}))return;try{await api.resetTimeMetrics(current.id);S.timeMetrics=await api.timeMetrics(current.id);toast(`Compteurs de « ${current.name||'l’activité affichée'} » remis à zéro. L’historique est conservé ; les autres activités sont inchangées.`,'success');await hooks.refresh('home')}catch(x){toast(x.message,'error')}})}};
 
@@ -409,7 +417,7 @@ export const templates={view(){
 
 export const treasury={
  view(){return`<div class="page-head"><div><span class="eyebrow">PILOTAGE</span><h1>Trésorerie prévisionnelle</h1><p>L’horizon de facturation estimée et les flux déjà identifiés sont présentés séparément. Les valeurs sont calculées automatiquement à partir des données de l’activité.</p></div></div><div id="treasury-body"><p class="muted">Chargement…</p></div>`},
- async bind(){const root=document.querySelector('#treasury-body');try{const t=await api.treasury();const rows=(t.rows||[]).map(q=>'<div class="list-row"><div><b>'+e(q.number)+'</b><small>Devis · '+e(q.status||'')+' · '+new Date(q.created_at).toLocaleDateString('fr-FR')+'</small></div><div><b>'+money(q.total_ttc)+'</b><small>Sortie matériel : '+money(q.purchase_ht||0)+' HT</small></div></div>').join('')||'<p class="muted">Aucun devis prévisionnel.</p>';root.innerHTML=await forecastPanelMarkup('treasury',S.quotes,active())+'<section class="panel treasury-known-flows"><div class="section-title"><div><h2>Flux déjà identifiés</h2>'+(!navigator.onLine?'<span class="pill" data-freshness>hors connexion — état local</span>':'')+'<p class="help">Devis SIGNÉS (acceptés par le client) TTC diminués des SAV financiers ; les devis non signés restent hors calculs jusqu\u2019à la signature. Sorties calculées à partir des devis ouverts et factures non soldées. Ces montants ne sont pas ajoutés automatiquement à l’horizon.</p></div></div><div class="metrics"><article><span>Créances restantes (engagé)</span><b id="trez-committed-in">'+money(t.committedIn||0)+'</b><small>reste dû des factures non soldées, TTC, majorations et paiements déduits</small></article><article><span>Devis non signés (potentiel)</span><b id="trez-potential-in">'+money(t.potentialIn||0)+'</b><small>hors calculs jusqu\u2019à la signature du client</small></article><article><span>Devis signés (intégrés)</span><b>'+money(t.signedIn||0)+'</b><small>comptés dans les entrées prévues</small></article><article><span>Sorties prévues</span><b id="trez-outputs">'+money(t.forecastOutputs||0)+'</b><small>coûts directs et provisions'+(Number(t.committedOut||0)>0?', dont '+money(t.committedOut)+' de notes de frais':'')+'</small></article><article><span>Solde engagé (hors potentiel)</span><b id="trez-committed-net">'+money(t.committedNet||0)+'</b><small>créances moins sorties prévues</small></article><article><span>SAV</span><b id="trez-sav">'+money(t.savTotal||0)+'</b><small>compté séparément, jamais ajouté aux créances</small></article></div></section><section class="panel"><div class="section-title"><h2>Devis prévisionnels par document</h2></div>'+rows+'</section>';bindForecastFixedCosts(root,'treasury',S.quotes,active())}catch(x){root.innerHTML='<p class="error">'+e(x.message)+'</p>'}}
+ async bind(){const root=document.querySelector('#treasury-body');try{const t=await api.treasury();const rows=(t.rows||[]).map(q=>'<div class="list-row"><div><b>'+e(q.number)+'</b><small>Devis · '+e(q.status||'')+' · '+new Date(q.created_at).toLocaleDateString('fr-FR')+'</small></div><div><b>'+money(q.total_ttc)+'</b><small>Sortie matériel : '+money(q.purchase_ht||0)+' HT</small></div></div>').join('')||'<p class="muted">Aucun devis prévisionnel.</p>';root.innerHTML=await forecastPanelMarkup('treasury',S.quotes,active())+'<section class="panel treasury-known-flows"><div class="section-title"><div><h2>Flux déjà identifiés</h2>'+(!navigator.onLine?'<span class="pill" data-freshness>hors connexion — état local</span>':'')+'<p class="help">Devis SIGNÉS (acceptés par le client) TTC diminués des SAV financiers ; les devis non signés restent hors calculs jusqu\u2019à la signature. Sorties calculées à partir des devis ouverts et factures non soldées. Ces montants ne sont pas ajoutés automatiquement à l’horizon.</p></div></div><div class="metrics"><article><span>Créances restantes (engagé)</span><b id="trez-committed-in">'+money(t.committedIn||0)+'</b><small>reste dû des factures non soldées, TTC, majorations et paiements déduits</small></article><article><span>Devis non signés (potentiel)</span><b id="trez-potential-in">'+money(t.potentialIn||0)+'</b><small>hors calculs jusqu\u2019à la signature du client</small></article><article><span>Devis signés (intégrés)</span><b>'+money(t.signedIn||0)+'</b><small>comptés dans les entrées prévues</small></article><article><span>Sorties prévues</span><b id="trez-outputs">'+money(t.forecastOutputs||0)+'</b><small>coûts directs et provisions'+(Number(t.committedOut||0)>0?', dont '+money(t.committedOut)+' de notes de frais':'')+'</small></article><article><span>Solde engagé (hors potentiel)</span><b id="trez-committed-net">'+money(t.committedNet||0)+'</b><small>créances moins sorties prévues</small></article><article><span>SAV</span><b id="trez-sav">'+money(t.savTotal||0)+'</b><small>compté séparément, jamais ajouté aux créances</small></article></div></section><section class="panel"><div class="section-title"><h2>Devis prévisionnels par document</h2></div>'+rows+'</section>';bindHorizonToggle(root);bindForecastFixedCosts(root,'treasury',S.quotes,active())}catch(x){root.innerHTML='<p class="error">'+e(x.message)+'</p>'}}
 };
 
 export const support={
