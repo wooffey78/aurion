@@ -326,7 +326,7 @@ export function validateCii(xml: string, expected: {
   if (vatTotal !== CENT(expected.vatAmount)) fail('BT-110', 'Montant TVA total différent du montant attendu.');
   const taxes = asArray(settlement?.['ram:ApplicableTradeTax']);
   if (taxes.length !== 1) fail('BG-23', 'Une seule ventilation TVA attendue pour un document Aurion.');
-  const tax = taxes[0] ?? {};
+  const tax = (taxes[0] ?? {}) as any;
   const taxCategory = text(tax?.['ram:CategoryCode']);
   const taxPercent = CENT(tax?.['ram:RateApplicablePercent']);
   if (CENT(tax?.['ram:BasisAmount']) !== basis) fail('BR-CO-13', 'Base de la ventilation TVA ≠ base HT.');
