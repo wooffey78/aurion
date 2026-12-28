@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 
-test('la conversion devis-facture restitue le statut réel de livraison e-mail', () => {
+test('la conversion devis-facture crée sans envoi implicite (lot 3, point 8)', () => {
   const docs = read('../../assets/js/pages/dash/docs.js');
-  assert.match(docs, /emailToast\(r\.emailStatus/);
+  assert.match(docs, /api\.convertQuote\(q\.id,false,/);
+  assert.match(docs, /créée — non envoyée au client/);
+  assert.doesNotMatch(docs, /emailToast\(r\.emailStatus|Créer et envoyer/);
   assert.doesNotMatch(docs, /Facture \$\{r\.number\} créée et envoyée/);
   const business = read('../src/routes/business.ts');
   // 15.4.51 (PROMPT B3) : la réponse peut porter `integrityRecorded` en supplément (maillon de
