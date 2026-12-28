@@ -105,11 +105,6 @@ export async function processCloudQueue({force=false}={}){
   const work=async()=>{
     try{
       const items=(await all()).filter(x=>x.owner===owner&&x.blob&&['pending','error','syncing'].includes(x.status)&&(force||x.status==='syncing'||(x.nextAttemptAt||0)<=Date.now())).sort((a,b)=>a.createdAt.localeCompare(b.createdAt));
-      if(!items.length)return;
-      // Aucune synchronisation présentée comme active sans cloud réellement connecté (cahier points 7/19) :
-      // les documents restent en attente sur l'appareil, sans passer en « Synchronisation en cours ».
-      let cloud=null;try{cloud=await api.cloudStatus()}catch{return}
-      if(cloud?.status!=='connected')return;
       for(const item of items){if(!navigator.onLine)break;await sendOne(item)}
     }catch{}
   };

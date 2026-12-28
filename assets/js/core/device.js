@@ -29,6 +29,6 @@ export function platformPasskeyLabel(){
 }
 
 export async function supportsConditionalPasskeys(){
-  if(!supportsWebAuthn()||typeof window.PublicKeyCredential.isConditionalMediationAvailable!=='function')return false;
+  if(!supportsPlatformPasskeys()||typeof window.PublicKeyCredential.isConditionalMediationAvailable!=='function')return false;
   try{return await window.PublicKeyCredential.isConditionalMediationAvailable()}catch{return false}
 }
