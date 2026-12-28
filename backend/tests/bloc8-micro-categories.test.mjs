@@ -107,6 +107,52 @@ test('bloc8: proposition APE/NAF — indicatrice, jamais appliquée automatiquem
   assert.deepEqual(det.proposeCategoryFromNaf('86.23A'), p1, 'déterministe');
 });
 
+test('bloc8: APE 95.10Y (NAF 2025) — règle versionnée, aucune détection avant le 2027-01-01', async () => {
+  const det = await import(new URL('../dist/services/micro-detection.js', import.meta.url).pathname);
+  // Veille de la date d'effet : la règle précise 95.10 n'est PAS appliquée.
+  // Repli inchangé sur la règle générique de section S (section-level), sans le
+  // libellé NAF 2025 ; la catégorie reste services_bic et corrigeable manuellement.
+  const before = det.proposeCategoryFromNaf('95.10Y', '2026-12-31');
+  assert.equal(before.confidence, 'section-level', 'aucune détection anticipée du code 95.10Y');
+  assert.equal(before.category, 'services_bic');
+  assert.equal(before.effectiveFrom, null);
+  assert.equal(before.proposedAt, '2026-12-31');
+  assert.doesNotMatch(before.note, /NAF 2025|Réparation et entretien d’ordinateurs et d’équipements de communication/);
+  const beforeLate = det.proposeCategoryFromNaf('95.10Y', '2026-12-31T23:59:59.000Z');
+  assert.equal(beforeLate.confidence, 'section-level');
+  // Date illisible : échec fermé, la règle datée ne se déclenche pas.
+  assert.equal(det.proposeCategoryFromNaf('95.10Y', 'date-invalide').confidence, 'section-level');
+  // Jour officiel d'effet : classification précise appliquée, libellé exact vérifié.
+  const from = det.proposeCategoryFromNaf('95.10Y', '2027-01-01');
+  assert.equal(from.confidence, 'code-level');
+  assert.equal(from.category, 'services_bic');
+  assert.equal(from.effectiveFrom, '2027-01-01');
+  assert.equal(from.proposedAt, '2027-01-01');
+  assert.match(from.note, /Réparation et entretien d’ordinateurs et d’équipements de communication/);
+  assert.match(from.note, /à confirmer, correction manuelle possible/);
+  assert.equal(det.proposeCategoryFromNaf('95.10Y', '2027-01-01T00:00:00.000Z').confidence, 'code-level');
+  // Aucun taux n'est porté ni modifié par la proposition (taux métier inchangés).
+  assert.equal('rate' in from, false);
+  assert.equal('urssafRate' in from, false);
+  // Code inconnu dans la même division : repli section, jamais de précision inventée.
+  const unknown = det.proposeCategoryFromNaf('95.99Z', '2027-01-01');
+  assert.equal(unknown.confidence, 'section-level');
+  assert.equal(unknown.effectiveFrom, null);
+  assert.equal(det.proposeCategoryFromNaf('bogus-code', '2027-01-01'), null);
+  // Activité déjà existante (anciens codes 95.11/95.12) : détection inchangée des
+  // deux côtés de la date d'effet, et la proposition ne modifie aucune donnée.
+  const existingActivity = Object.freeze({ nafCode: '95.12Z', category: 'services_bic', urssafRate: 21.98 });
+  for (const at of ['2026-12-31', '2027-01-01']) {
+    assert.equal(det.proposeCategoryFromNaf('95.11Z', at).confidence, 'code-level');
+    assert.equal(det.proposeCategoryFromNaf('95.12Z', at).category, 'services_bic');
+    det.proposeCategoryFromNaf(existingActivity.nafCode, at);
+  }
+  assert.deepEqual(existingActivity, { nafCode: '95.12Z', category: 'services_bic', urssafRate: 21.98 });
+  // Code fusionné ordinateurs/communication : aucun profil métier imposé par le
+  // seul code, le choix reste manuel (nom/description de l'activité).
+  assert.equal(det.proposeProfileFromNaf('95.10Y'), null);
+});
+
 // ------------------------------------------------------------------ recette d'intégration
 const appPath = fileURLToPath(new URL('../dist/app.js', import.meta.url));
 const dbPath = fileURLToPath(new URL('../dist/db.js', import.meta.url));
