@@ -39,7 +39,7 @@ function horizonChartSvg(p,labels=forecastLabels()){
   let svg='';
   periods.forEach((per,pi)=>{
     const gx=pad+pi*gw+(gw-3*bw-8)/2;
-    series.forEach(([key,color],si)=>{
+    series.forEach(([key,,color],si)=>{
       const val=Number(per[key]||0);
       const h=Math.max(2,Math.round(Math.abs(val)/max*(base-44)));
       const x=gx+si*(bw+4),y=val>=0?base-h:base;
