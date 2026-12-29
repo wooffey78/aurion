@@ -54,8 +54,9 @@ test('Accueil et trésorerie présentent les prévisions comme scénario et flux
   assert.match(ui, /Devis non signés \(potentiel\)/);
   assert.match(ui, /Devis signés \(intégrés\)/);
   assert.match(forecast, /averageTicketHt/);
-  assert.match(forecast, /monthlyEntriesHt\s*=\s*repairsPerMonth\s*\*\s*assumptions\.averageTicketHt/);
-  assert.match(forecast, /monthlyReserve\s*=\s*monthlyEntriesHt/);
+  // Lot 1 — montants prévisionnels arrondis au centime (roundCent), taux normalisés.
+  assert.match(forecast, /monthlyEntriesHt\s*=\s*roundCent\(repairsPerMonth\s*\*\s*assumptions\.averageTicketHt\)/);
+  assert.match(forecast, /monthlyReserve\s*=\s*roundCent\(monthlyEntriesHt\s*\*\s*assumptions\.reservePercent\s*\/\s*100\)/);
   assert.match(shared, /documentForecastEntries/);
   assert.match(shared, /savTtc/);
   assert.match(shared, /entries: quotesTtc \+ savTtc/);

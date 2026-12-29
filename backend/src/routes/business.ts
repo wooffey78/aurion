@@ -13,7 +13,8 @@ import { sendOrgMail, mailConfigured } from '../services/mail.js';
 import { loadAppointment, syncAppointment } from '../services/calendar.js';
 import { clientSummary } from '../services/clients.js';
 import { monthlyAccounting } from '../services/accounting.js';
-import { collectedPaymentsCte, internalMileageCost, purchaseVatTreatment, socialZeroWarning } from '../services/collected-revenue.js';
+import { collectedPaymentsCte, unreconciledLegacyCte, legacyUnreconciledWarning, internalMileageCost, purchaseVatTreatment, socialZeroWarning, roundToCent, normalizeRatePercent, sumRatePercents, htFromTtc } from '../services/collected-revenue.js';
+import { assertValidPdfBuffer } from '../services/pdf-integrity.js';
 import { queueOutboxEmail, flushOutbox, outboxCount } from '../services/email-outbox.js';
 import { documentForecastEntries } from '../services/document-forecast.js';
 import { accountingReportCsv } from '../services/accounting-report.js';
@@ -177,15 +178,71 @@ const activityCreateInputSchema = z.object({
   defaultLaborCoefficientPercent: numericInput,
   profileCode: z.string().max(120).nullable().optional(),
   autoFiscalDetect: z.boolean().optional(),
+  // Lot 3 (point 5) : nature d'activité BIC/BNC choisie/confirmée par l'utilisateur.
+  fiscalNature: z.enum(['vente_bic','services_bic','services_bnc','services_bnc_cipav','specific']).nullable().optional(),
+  fiscalNatureConfirmed: z.boolean().optional(),
   active: z.boolean().optional(),
   paymentTerms: z.string().max(4000).nullable().optional(),
   insuranceInfo: z.string().max(4000).nullable().optional(),
   mediatorInfo: z.string().max(4000).nullable().optional(),
   legalNotes: z.string().max(8000).nullable().optional(),
   quoteValidityDays: numericInput,
+  // Lot 5 (point 6) : e-mail PUBLIC de l'activité, distinct de l'e-mail de
+  // connexion et de l'adresse SMTP ; stocké dans site_channels.contact_email.
+  publicEmail: z.string().trim().max(254).nullable().optional(),
 }).passthrough();
 const activityPatchInputSchema = activityCreateInputSchema.partial();
 const activityParamsSchema = z.object({ id: z.string().uuid() });
+// Lot 5 (point 6) — validation et persistance de l'e-mail public par activité.
+// Aucune migration : site_channels.contact_email existe déjà (migration 127).
+// L'écriture est scopée organisation + activité ; une valeur vide explicite
+// efface l'adresse publique (null), l'absence du champ ne touche à rien.
+export const PUBLIC_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+export function normalizePublicEmail(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined;
+  const email = String(value ?? '').trim().toLowerCase();
+  if (!email) return null;
+  if (email.length > 254 || !PUBLIC_EMAIL_RE.test(email)) throw new AurionError('INVALID_INPUT', "L'adresse e-mail publique de l'activité est invalide.");
+  return email;
+}
+async function saveActivityPublicEmail(org: string, activityId: string, value: unknown) {
+  // undefined = champ absent : ne rien toucher. null = effacement explicite
+  // (chaîne vide envoyée) : ne mettre à jour que le canal EXISTANT de cette
+  // activité, sans jamais créer de canal fantôme actif sans e-mail.
+  const email = normalizePublicEmail(value);
+  if (email === undefined) return;
+  const a = (await query('select code,name from activities where id=$1 and organization_id=$2', [activityId, org])).rows[0];
+  if (!a) return;
+  // Recherche par (organization_id, activity_id) : une mise à jour d'e-mail ne
+  // réaffecte jamais un canal d'une autre activité (collision de code).
+  const existing = (await query('select id from site_channels where organization_id=$1 and activity_id=$2 order by active desc,updated_at desc limit 1', [org, activityId])).rows[0];
+  if (existing) {
+    await query('update site_channels set contact_email=$1,updated_at=now() where id=$2 and organization_id=$3 and activity_id=$4', [email, existing.id, org, activityId]);
+    return;
+  }
+  if (email === null) return; // effacement sans canal existant : rien à créer
+  // Création : code NOT NULL unique par organisation. On tente le code de
+  // l'activité, puis des variantes suffixées par l'id d'activité, en
+  // « on conflict do nothing » : un canal existant (autre activité) n'est
+  // jamais volé ni réaffecté.
+  const base = (String(a.code || '').trim() || 'activity').slice(0, 40);
+  const suffix = String(activityId).replace(/-/g, '');
+  const candidates = [base, `${base.slice(0, 31)}-${suffix.slice(0, 8)}`, `${base.slice(0, 27)}-${suffix.slice(0, 12)}`, `activity-${suffix.slice(0, 31)}`];
+  for (const code of [...new Set(candidates)]) {
+    const inserted = await query(`insert into site_channels(organization_id,activity_id,code,label,contact_email,active)
+      values($1,$2,$3,$4,$5,true)
+      on conflict(organization_id,code) do nothing
+      returning id`, [org, activityId, code.slice(0, 40), String(a.name || 'Activité').slice(0, 120), email]);
+    if (inserted.rows[0]) return;
+    // Conflit de code : si un canal de CETTE activité vient d'apparaître
+    // (création concurrente), le mettre à jour ; sinon essayer le code suivant.
+    const raced = (await query('select id from site_channels where organization_id=$1 and activity_id=$2 order by active desc,updated_at desc limit 1', [org, activityId])).rows[0];
+    if (raced) {
+      await query('update site_channels set contact_email=$1,updated_at=now() where id=$2 and organization_id=$3 and activity_id=$4', [email, raced.id, org, activityId]);
+      return;
+    }
+  }
+}
 const interventionCreateInputSchema = z.object({
   activityId: optionalUuid,
   name: z.string().trim().min(1).max(240),
@@ -535,12 +592,12 @@ async function prepareQuoteCalculation(org:string,activityId:string,body:any,cur
   const laborSellingHt=resolved.laborSellingHt===undefined?undefined:optionalNumber(resolved.laborSellingHt,'Prix de vente main-d’œuvre',0,1e9)??undefined;
   const laborExplicit=resolved.laborExplicit;
   const laborInternalCostHt=optionalNumber(effective('laborInternalCostHt','labor_internal_cost_ht'),'Coût interne main-d’œuvre',0,1e9)??0;
-  const vatRate=requiredNumber(effective('vatRate','vat_rate'),'TVA',0,100);
+  const vatRate=normalizeRatePercent(requiredNumber(effective('vatRate','vat_rate'),'TVA',0,100));
   const contributionOverrides=firstDefined(body,'contributions')!==undefined
     ?body.contributions
     :firstDefined(current,'contribution_snapshot');
   const contributions=await documentContributions(org,activityId,{...body,contributions:contributionOverrides});
-  const contributionRates=contributions.map((c:any)=>({...c,rate:optionalNumber(c.rate,'Taux de cotisation',0,99.99)??0}));
+  const contributionRates=contributions.map((c:any)=>({...c,rate:normalizeRatePercent(optionalNumber(c.rate,'Taux de cotisation',0,99.99)??0)}));
   let targetTtc=requiredNumber(resolved.targetTtc??0,'Prix TTC',0,1e9);
   let catalogPricing=resolved.catalogPricing;
   if(resolved.targetSource==='catalog'){
@@ -759,7 +816,7 @@ async function saveActivityProfileOverride(org:string,activityId:string,profileC
 
 export async function businessRoutes(app:FastifyInstance){
   app.addHook('preHandler',app.requireAuth);
-  app.get('/activities',async r=>{await syncPrimaryActivityFromOrganization(r.auth!.organizationId);return (await query(`select id,code,name,description,legal_form,cgv_text,active,(logo_key is not null) as has_logo,urssaf_rate,vat_rate,configuration_defined,default_part_coefficient_percent,default_labor_coefficient_percent,payment_terms,insurance_info,mediator_info,legal_notes,quote_validity_days,margin_min_percent,social_regime,vat_regime,social_auto_detected,vat_auto_detected,(select profile_code from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_code,(select origin from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_origin,(select chosen_at from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_chosen_at,(select chosen_from_proposal from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_chosen_from,coalesce((select json_agg(json_build_object('name',ac.name,'rate',ac.rate,'basis',ac.basis,'mandatory',ac.mandatory,'variable',ac.variable,'source',ac.source) order by ac.position,ac.name) from activity_contributions ac where ac.activity_id=activities.id),'[]'::json) contributions from activities where organization_id=$1 order by active desc,name`,[r.auth!.organizationId])).rows});
+  app.get('/activities',async r=>{await syncPrimaryActivityFromOrganization(r.auth!.organizationId);return (await query(`select id,code,name,description,legal_form,cgv_text,active,(logo_key is not null) as has_logo,(select sc.contact_email from site_channels sc where sc.activity_id=activities.id and sc.organization_id=$1 order by sc.active desc,sc.updated_at desc limit 1) as public_email,urssaf_rate,vat_rate,configuration_defined,default_part_coefficient_percent,default_labor_coefficient_percent,payment_terms,insurance_info,mediator_info,legal_notes,quote_validity_days,margin_min_percent,social_regime,vat_regime,fiscal_nature,fiscal_nature_confirmed_at,social_auto_detected,vat_auto_detected,(select profile_code from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_code,(select origin from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_origin,(select chosen_at from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_chosen_at,(select chosen_from_proposal from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_chosen_from,coalesce((select json_agg(json_build_object('name',ac.name,'rate',ac.rate,'basis',ac.basis,'mandatory',ac.mandatory,'variable',ac.variable,'source',ac.source) order by ac.position,ac.name) from activity_contributions ac where ac.activity_id=activities.id),'[]'::json) contributions from activities where organization_id=$1 order by active desc,name`,[r.auth!.organizationId])).rows});
   app.get('/profiles',async()=>listProfiles());
   // Prompt 02 — versionnage du catalogue : version en vigueur (code + table 104), provenance
   // et date d'effet, historique des versions connues. Les clients existants ignorent ces
@@ -970,16 +1027,19 @@ export async function businessRoutes(app:FastifyInstance){
       laborCoefficient=optionalNumber(b.defaultLaborCoefficientPercent,'Coefficient main-d’œuvre',0,1e6)??0;
       quoteValidityDays=optionalNumber(b.quoteValidityDays,'Validité du devis',1,365)??30;
     }catch{return reply.code(400).send({error:'INVALID_INPUT',message:'Les taux et coefficients de l’activité sont invalides.'})}
+    try{normalizePublicEmail(b.publicEmail)}catch(e:any){return reply.code(400).send({error:'INVALID_INPUT',message:e.message})}
     const id=crypto.randomUUID();
     const code=(b.code||b.name).trim().toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||`activity-${Date.now()}`;
     try{
-      await query('insert into activities(id,organization_id,code,name,description,legal_form,cgv_text,urssaf_rate,vat_rate,margin_min_percent,default_part_coefficient_percent,default_labor_coefficient_percent) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',[id,r.auth!.organizationId,code,b.name.trim(),b.description||null,b.legalForm||null,b.cgvText||null,b.urssafRate===''?null:urssafRate,vatRate,marginMinPercent,partCoefficient,laborCoefficient]);
+      await query('insert into activities(id,organization_id,code,name,description,legal_form,cgv_text,urssaf_rate,vat_rate,margin_min_percent,default_part_coefficient_percent,default_labor_coefficient_percent,fiscal_nature,fiscal_nature_confirmed_at) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,case when $14::boolean then now() else null end)',[id,r.auth!.organizationId,code,b.name.trim(),b.description||null,b.legalForm||null,b.cgvText||null,b.urssafRate===''?null:urssafRate,vatRate,marginMinPercent,partCoefficient,laborCoefficient,b.fiscalNature||null,b.fiscalNatureConfirmed===true&&Boolean(b.fiscalNature)]);
       if(b.profileCode&&PROFILE_CODES.includes(b.profileCode))await saveActivityProfileOverride(r.auth!.organizationId,id,b.profileCode);
       const profile=profileFor(b.name.trim(),b.description||'',b.profileCode);
       const detected=detectFiscalSettings(String(b.legalForm||''),profile.code,b.name.trim(),b.description||'',{annualRevenueHt:b.annualRevenueHt??null,vatRegime:b.vatRegime??null,nafCode:b.nafCode??null});
-      if(b.legalForm&&b.autoFiscalDetect!==false){
-        await query('update activities set urssaf_rate=$1,vat_rate=coalesce($2,vat_rate),social_regime=$3,vat_regime=$4,social_auto_detected=true,vat_auto_detected=true where id=$5 and organization_id=$6',[detected.socialRate,detected.vatRate,detected.socialRegime,detected.vatRegime,id,r.auth!.organizationId]);
-        await saveContributionPresets(r.auth!.organizationId,id,detected.contributions);
+      // Lot 3 (point 5) : détection seulement sur demande explicite, jamais si la
+      // nature BIC/BNC est confirmée par l'utilisateur, et sans écraser un taux fourni.
+      if(b.legalForm&&b.autoFiscalDetect===true&&b.fiscalNatureConfirmed!==true){
+        await query('update activities set urssaf_rate=case when $7::boolean then urssaf_rate else $1 end,vat_rate=case when $8::boolean then vat_rate else coalesce($2,vat_rate) end,social_regime=$3,vat_regime=$4,social_auto_detected=true,vat_auto_detected=true where id=$5 and organization_id=$6',[detected.socialRate,detected.vatRate,detected.socialRegime,detected.vatRegime,id,r.auth!.organizationId,b.urssafRate!==undefined&&b.urssafRate!=='',b.vatRate!==undefined&&b.vatRate!=='']);
+        if(b.urssafRate===undefined||b.urssafRate==='')await saveContributionPresets(r.auth!.organizationId,id,detected.contributions);
       }
       const defaultCgv=defaultCgvFor(profile.code,profile.title,String(b.legalForm||''));
       await query('update activities set cgv_text=coalesce(cgv_text,$1) where id=$2 and organization_id=$3',[defaultCgv,id,r.auth!.organizationId]);
@@ -987,6 +1047,7 @@ export async function businessRoutes(app:FastifyInstance){
       // casse/accents), compté réellement, et les montants sont renvoyés à l'interface.
       const seeded=await seedCatalogFromProfile(r.auth!.organizationId,id,profile,{detectFromHistory:false});
       await saveLegalFields(id,r.auth!.organizationId,{...b,quoteValidityDays});
+      await saveActivityPublicEmail(r.auth!.organizationId,id,b.publicEmail);
       return reply.code(201).send({id,profile,catalogSeeded:seeded.added,catalogTotals:seeded.totals});
     }catch(e:any){
       if(e?.code==='23505')return reply.code(409).send({error:'INVALID_INPUT'});
@@ -1009,14 +1070,21 @@ export async function businessRoutes(app:FastifyInstance){
     return {added:outcome.added,alreadyPresent:outcome.alreadyPresent,totals:outcome.totals,profile:profile.code};
   });
   app.patch('/activities/:id',async(r,reply)=>{
+    const params=activityParamsSchema.safeParse(r.params);
+    if(!params.success)return reply.code(400).send({error:'INVALID_INPUT'});
+    const id=params.data.id;
+    // Propriété d'abord : une activité d'autrui (ou inexistante) répond 404
+    // avant toute validation du corps (publicEmail, forme juridique…), pour
+    // ne pas révéler d'information sur une activité hors organisation.
+    const owned=await query('select id from activities where id=$1 and organization_id=$2',[id,r.auth!.organizationId]);
+    if(!owned.rowCount)return reply.code(404).send({error:'NOT_FOUND'});
     const parsed=activityPatchInputSchema.safeParse(r.body||{});
     if(!parsed.success)return reply.code(400).send({error:'INVALID_INPUT'});
     // Bloc 7 : la forme juridique attachée à l'activité de l'entrepreneur reste une entreprise individuelle.
     const activityLegalForm=String((parsed.data as any).legalForm||'').trim();
     if(activityLegalForm&&!isOwnerLegalFormAllowed(activityLegalForm))return reply.code(422).send({error:'LEGAL_FORM_OUT_OF_SCOPE',message:OWNER_LEGAL_FORM_REFUSAL});
-    const params=activityParamsSchema.safeParse(r.params);
-    if(!params.success)return reply.code(400).send({error:'INVALID_INPUT'});
-    const b:any=parsed.data,id=params.data.id;
+    const b:any=parsed.data;
+    try{normalizePublicEmail(b.publicEmail)}catch(e:any){return reply.code(400).send({error:'INVALID_INPUT',message:e.message})}
     let urssafRate:any=null,vatRate:number|null=null,marginMinPercent:number|null=null,partCoefficient:number|null=null,laborCoefficient:number|null=null;
     try{
       urssafRate=b.urssafRate===undefined||b.urssafRate===''?null:optionalNumber(b.urssafRate,'Cotisations',0,99.99);
@@ -1035,9 +1103,12 @@ export async function businessRoutes(app:FastifyInstance){
     // par POST /activities/:id/profile-choice (action dédiée et journalisée).
     if(b.profileCode&&PROFILE_CODES.includes(b.profileCode))await saveActivityProfileOverride(r.auth!.organizationId,id,b.profileCode);
     if(b.autoFiscalDetect===false)await query('update activities set social_auto_detected=false,vat_auto_detected=false where id=$1 and organization_id=$2',[id,r.auth!.organizationId]);
+    // Lot 3 (point 5) : nature BIC/BNC confirmée par l'utilisateur, persistée sans
+    // aucun recalcul des taux de cotisations ni de TVA enregistrés.
+    if(b.fiscalNature!==undefined)await query('update activities set fiscal_nature=$1,fiscal_nature_confirmed_at=case when $2::boolean then now() when fiscal_nature is distinct from $1 then null else fiscal_nature_confirmed_at end where id=$3 and organization_id=$4',[b.fiscalNature||null,b.fiscalNatureConfirmed===true&&Boolean(b.fiscalNature),id,r.auth!.organizationId]);
     // Lot 3 — détection fiscale seulement sur demande EXPLICITE ; un PATCH de nom/CGV
     // ne réécrit ni les taux ni les CGV. Une valeur fournie dans ce PATCH gagne toujours.
-    if(b.legalForm&&b.autoFiscalDetect===true){
+    if(b.legalForm&&b.autoFiscalDetect===true&&b.fiscalNatureConfirmed!==true){
       const a=x.rows[0],p=profileFor(a.name,a.description||'',b.profileCode);
       const detected=detectFiscalSettings(String(b.legalForm),p.code,a.name,a.description||'',{annualRevenueHt:b.annualRevenueHt??null,vatRegime:b.vatRegime??null,nafCode:b.nafCode??null});
       const keepManualSocial=b.urssafRate!==undefined;
@@ -1051,8 +1122,10 @@ export async function businessRoutes(app:FastifyInstance){
       x.rows[0].urssaf_rate=socialRate;x.rows[0].vat_rate=vatRateDetected;if(!x.rows[0].cgv_text)x.rows[0].cgv_text=cgv;x.rows[0].contributions=(socialDetected||vatDetected)?detected.contributions:[];
     }
     await saveLegalFields(id,r.auth!.organizationId,b);
+    await saveActivityPublicEmail(r.auth!.organizationId,id,b.publicEmail);
     const {logo_key:_logoKey,...activityOut}=x.rows[0];
-    return {...activityOut,has_logo:Boolean(_logoKey)};
+    const publicEmail=(await query('select contact_email from site_channels where activity_id=$1 and organization_id=$2 order by active desc,updated_at desc limit 1',[id,r.auth!.organizationId])).rows[0]?.contact_email??null;
+    return {...activityOut,has_logo:Boolean(_logoKey),public_email:publicEmail};
   });
 
   app.get('/clients',async r=>{
@@ -2001,7 +2074,9 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     // facture visible seulement après un changement de section) : même politique que le
     // pauseClientTimer de l'enregistrement de document (échec journalisé, émission validée).
     if(converted.clientId&&converted.activityId){try{await resumeClientTimer(org,r.auth!.userId,converted.clientId,converted.activityId)}catch(error){r.log.warn({err:error,documentId:id,clientId:converted.clientId},'client timer resume skipped after conversion')}}
-    const emailStatus=b.sendEmail!==false?await emailDocument(org,id,'invoice',converted.number,converted.clientId):'not_requested';
+    // Lot 3 (point 8) : la conversion ne déclenche jamais d'envoi implicite.
+    // Seul sendEmail===true (action « Envoyer au client » distincte) envoie.
+    const emailStatus=b.sendEmail===true?await emailDocument(org,id,'invoice',converted.number,converted.clientId):'not_requested';
     // 15.4.63 — le compteur temps du client s'arrête DÈS la facturation, que l'e-mail parte,
     // soit mis en file d'attente ou échoue : la prise en charge se termine avec la facture.
     if(converted.clientId){try{await stopClientTimer(org,r.auth!.userId,converted.clientId)}catch(error){r.log.warn({err:error,documentId:id,clientId:converted.clientId},'client timer stop skipped after conversion')}}
@@ -2572,21 +2647,12 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
       query(`select coalesce(sum(total_ht),0)::numeric total from quotes where organization_id=$1 and activity_id=$2 and document_type='quote' and lower(coalesce(status,'')) not in ('canceled','cancelled','annulé','annule','rejected','refused','expired','void','deleted')`,[org,aid]),
       query(`select count(*)::int n,min(coalesce(next_reminder_at,due_at,created_at)) first_date from quotes where organization_id=$1 and activity_id=$2 and document_type='invoice' and payment_status<>'paid' and reminder_count=3 and lower(coalesce(status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')`,[org,aid]),
       query(`
-      -- 15.4.61 — CROISEMENT des sources d'encaissement pour la moyenne historique : les
-      -- factures marquées payées sans ligne de paiement (saisie directe, import Excel)
-      -- pèsentaient 0 € dans la moyenne, ce qui vidait les projections. Même union que le
-      -- moteur comptable (services/accounting.ts) : paiements détaillés ∪ factures payées.
+      -- Lot 1 : moyenne historique sur paiements datés prouvés uniquement, filtrés
+      -- par activité. Une facture « payée » sans ligne ne crée aucun encaissement.
       with cash as (
         select p.paid_at,(p.amount/nullif(1+q.vat_rate/100,0)) ht
         from invoice_payments p join quotes q on q.id=p.quote_id
         where q.organization_id=$1 and q.activity_id=$2 and q.document_type='invoice'
-          and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')
-        union all
-        select coalesce(q.paid_at,q.updated_at,q.created_at),(q.amount_paid/nullif(1+q.vat_rate/100,0)) ht
-        from quotes q
-        where q.organization_id=$1 and q.activity_id=$2 and q.document_type='invoice'
-          and q.payment_status in ('paid','partially_paid') and coalesce(q.amount_paid,0)>0
-          and not exists(select 1 from invoice_payments p2 where p2.quote_id=q.id)
           and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')
       )
       select (
@@ -2609,24 +2675,14 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
       // Compteur réel des rendez-vous programmés (futurs, non annulés), sans limite de
       // lignes chargées : l'encart accueil affiche le total, pas un échantillon.
       query(`select count(*)::int n from appointments where organization_id=$1 and activity_id=$2 and starts_at>now() and lower(coalesce(status,''))<>'canceled'`,[org,aid]),
-      // Encaissements TTC réellement datés dans le mois : lignes de paiements enregistrées
-      // (y compris les acomptes), plus compatibilité avec les anciennes factures réglées
-      // directement sans ligne de paiement. Les remboursements restent séparés des recettes.
+      // Encaissements TTC réellement datés dans le mois : lignes de paiements
+      // enregistrées uniquement (acomptes inclus). Les remboursements restent séparés.
       query(`with cash as (
         select p.paid_at,p.amount::numeric amount_ttc
         from invoice_payments p join quotes q on q.id=p.quote_id
         where q.organization_id=$1 and q.activity_id=$2 and q.document_type='invoice'
           and p.paid_at>=date_trunc('month',current_timestamp)
           and p.paid_at<date_trunc('month',current_timestamp)+interval '1 month'
-          and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')
-        union all
-        select coalesce(q.paid_at,q.updated_at,q.created_at),q.amount_paid::numeric
-        from quotes q
-        where q.organization_id=$1 and q.activity_id=$2 and q.document_type='invoice'
-          and q.payment_status in ('paid','partially_paid') and coalesce(q.amount_paid,0)>0
-          and not exists(select 1 from invoice_payments p2 where p2.quote_id=q.id)
-          and coalesce(q.paid_at,q.updated_at,q.created_at)>=date_trunc('month',current_timestamp)
-          and coalesce(q.paid_at,q.updated_at,q.created_at)<date_trunc('month',current_timestamp)+interval '1 month'
           and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')
       )
       select coalesce((select sum(amount_ttc) from cash),0)::numeric payments_ttc,
@@ -2656,7 +2712,7 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     // la prévision de facturation ne faisait pas ce qu’elle est censée faire. Les devis ouverts
     // restent le potentiel affiché séparément (trésorerie) et alimentent les horizons 3/6 mois/année.
     const nextMonth=monthHt+historicalAverage;
-    const forecast={month:monthHt,monthHt,month1:nextMonth,months3:monthHt+historicalAverage*2+open,months6:monthHt+historicalAverage*5+open,year:yearToDateHt+historicalAverage*remainingMonths+open,monthlyAverage:historicalAverage,historyMonths,effectiveHistoryMonths,method:`Prévision en HT : encaissements historiques HT moyens (moyenne ramenée aux ${effectiveHistoryMonths} mois effectivement historisés${effectiveHistoryMonths<historyMonths?`, et non aux ${historyMonths} mois de la fenêtre`:''}, paiements détaillés et factures payées croisées), réalisé du mois, et devis ouverts HT pour les horizons 3/6 mois et année — le mois à venir n’ajoute plus l’intégralité des devis ouverts. SAV financiers ramenés en HT ; devis annulés ou refusés exclus. L’année combine le réalisé depuis janvier et les mois restants estimés.`};
+    const forecast={month:monthHt,monthHt,month1:nextMonth,months3:monthHt+historicalAverage*2+open,months6:monthHt+historicalAverage*5+open,year:yearToDateHt+historicalAverage*remainingMonths+open,monthlyAverage:historicalAverage,historyMonths,effectiveHistoryMonths,method:`Prévision en HT : encaissements historiques HT moyens (moyenne ramenée aux ${effectiveHistoryMonths} mois effectivement historisés${effectiveHistoryMonths<historyMonths?`, et non aux ${historyMonths} mois de la fenêtre`:''}, paiements datés prouvés uniquement), réalisé du mois, et devis ouverts HT pour les horizons 3/6 mois et année — le mois à venir n’ajoute plus l’intégralité des devis ouverts. SAV financiers ramenés en HT ; devis annulés ou refusés exclus. L’année combine le réalisé depuis janvier et les mois restants estimés.`};
     const warr=warrResult.rows[0];
     const appointments=appointmentsResult.rows;
     const sub=subResult.rows[0]||null;
@@ -2695,29 +2751,31 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     // 15.4.67 — e-mails en attente (boîte d'envoi) exposés au tableau de bord : le journal de
     // bord affiche la file et propose l'envoi immédiat (POST /communications/email/flush).
     const pendingEmails=await outboxCount(org).catch(()=>0);
-    return {tickets:Number(t.rows[0]?.n||0),unpaidCount:Number(u.rows[0]?.n||0),unpaidTotal:Number(u.rows[0]?.total||0),paymentsTtcMonth:Number(cashMonthResult.rows[0]?.payments_ttc||0),refundsTtcMonth:Number(cashMonthResult.rows[0]?.refunds_ttc||0),forecastEntries:cashForecast.entries,pendingEmails,fourthReminderCount:Number(r4.rows[0]?.n||0),upcomingAppointments:Number(upcomingAppointmentsResult.rows[0]?.n||0),lowStockCount,tasksOpenCount,accountantOpenRequests,forecast,subscription:freeAccess?null:sub,warranty:{count:Number(warr?.n||0),nextEnd:warr?.next_end||null},trialDaysLeft:freeAccess?0:trialDaysLeft,journal};
+    return {tickets:Number(t.rows[0]?.n||0),unpaidCount:Number(u.rows[0]?.n||0),unpaidTotal:roundToCent(u.rows[0]?.total),paymentsTtcMonth:roundToCent(cashMonthResult.rows[0]?.payments_ttc),refundsTtcMonth:roundToCent(cashMonthResult.rows[0]?.refunds_ttc),forecastEntries:cashForecast.entries,pendingEmails,fourthReminderCount:Number(r4.rows[0]?.n||0),upcomingAppointments:Number(upcomingAppointmentsResult.rows[0]?.n||0),lowStockCount,tasksOpenCount,accountantOpenRequests,forecast,subscription:freeAccess?null:sub,warranty:{count:Number(warr?.n||0),nextEnd:warr?.next_end||null},trialDaysLeft:freeAccess?0:trialDaysLeft,journal};
   });
   app.get('/accounting/summary',async r=>{
     const aid=await ensureActivity(r,activityId(r));
     const year=Number((r.query as any)?.year)||new Date().getFullYear();const org=r.auth!.organizationId;
     const months=await monthlyAccounting(org,aid!,year);
     const totals=months.reduce((t,m)=>({revenue_ht:t.revenue_ht+m.revenueHt,collected_ttc:t.collected_ttc+(m.collectedTtc||0),vat:t.vat+m.vat,purchases:t.purchases+m.purchases,purchase_vat:t.purchase_vat+(m.purchaseVat||0),purchase_vat_definitive:t.purchase_vat_definitive+(m.purchaseVatDefinitive||0),social:t.social+m.social,mileage_total:t.mileage_total+Number(m.mileage||0)}),{revenue_ht:0,collected_ttc:0,vat:0,purchases:0,purchase_vat:0,purchase_vat_definitive:0,social:0,mileage_total:0});
-    // 15.4.61 — « Factures encaissées » croise les mêmes sources que le moteur comptable :
-    // paiements détaillés ∪ factures payées sans ligne de paiement (saisie directe, import
-    // Excel) — sinon l'encart restait à 0 pour une activité dont les factures sont marquées
-    // payées sans enregistrement de paiement détaillé.
-    const count=Number((await query(`select count(distinct quote_id)::int n from (
-      select q.id quote_id from invoice_payments p join quotes q on q.id=p.quote_id where q.organization_id=$1 and q.activity_id=$2 and q.document_type='invoice' and p.paid_at>=make_date($3,1,1) and p.paid_at<make_date($3+1,1,1)
-      union
-      select q.id from quotes q where q.organization_id=$1 and q.activity_id=$2 and q.document_type='invoice' and q.payment_status in ('paid','partially_paid') and coalesce(q.amount_paid,0)>0 and not exists(select 1 from invoice_payments p2 where p2.quote_id=q.id) and coalesce(q.paid_at,q.updated_at,q.created_at)>=make_date($3,1,1) and coalesce(q.paid_at,q.updated_at,q.created_at)<make_date($3+1,1,1)
-    ) u`,[org,aid,year])).rows[0]?.n||0);
-    const invoices={...totals,count};
+    // Lot 1 — « Factures encaissées » : au moins un paiement daté prouvé dans
+    // l'année, pour l'activité active. Le legacy sans ligne est signalé à part.
+    const count=Number((await query(`select count(distinct q.id)::int n
+      from invoice_payments p join quotes q on q.id=p.quote_id
+      where q.organization_id=$1 and q.activity_id=$2 and q.document_type='invoice'
+        and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')
+        and p.paid_at>=make_date($3,1,1) and p.paid_at<make_date($3+1,1,1)`,[org,aid,year])).rows[0]?.n||0);
+    const legacyRow=(await query(`with ${unreconciledLegacyCte({org:'$1',activity:'$2'})}
+      select count(*)::int n,coalesce(sum(amount),0)::numeric total from unreconciled_legacy
+      where legacy_at>=make_date($3,1,1) and legacy_at<make_date($3+1,1,1)`,[org,aid,year])).rows[0]||{};
+    const legacyWarning=legacyUnreconciledWarning(Number(legacyRow.n||0),Number(legacyRow.total||0));
+    const invoices={revenue_ht:roundToCent(totals.revenue_ht),collected_ttc:roundToCent(totals.collected_ttc),vat:roundToCent(totals.vat),purchases:roundToCent(totals.purchases),purchase_vat:roundToCent(totals.purchase_vat),purchase_vat_definitive:roundToCent(totals.purchase_vat_definitive),social:roundToCent(totals.social),mileage_total:roundToCent(totals.mileage_total),count,unreconciledLegacyCount:Number(legacyRow.n||0),unreconciledLegacyTtc:roundToCent(legacyRow.total)};
     const expenseReportsHt=months.reduce((t,m)=>t+Number(m.expenseReports||0),0);
     // Bloc 8 — ventilation par catégorie d'activité (tableau de bord comptabilité).
     const byCategory=await categoryAccounting(org,aid!,year);
     // Bloc 9 — options fiscales déclarées (impôt dû : versement libératoire, jamais une cotisation).
     const fiscalOptions=await orgFiscalOptions(org);
-    const warnings=[...new Set([...months.flatMap(m=>m.warnings||[]),...(byCategory.warnings||[])])];
+    const warnings=[...new Set([...months.flatMap(m=>m.warnings||[]),...(byCategory.warnings||[]),...(legacyWarning?[legacyWarning]:[])])];
     return{year,months:months.map(m=>({month:m.month,revenueHt:m.revenueHt,revenue:m.revenueHt,collectedTtc:m.collectedTtc||0,purchases:m.purchases,social:m.social,mileage:m.mileage,vat:m.vat,purchaseVat:m.purchaseVat,purchaseVatDefinitive:m.purchaseVatDefinitive||0,expenseReports:Number(m.expenseReports||0),invoiceCount:m.invoiceCount,warnings:m.warnings||[]})),invoices,expenseReportsHt,byCategory,fiscalOptions,warnings};
   });
   app.get('/forecast/assumptions',async r=>{
@@ -2748,10 +2806,8 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     const org=r.auth!.organizationId,aid=await ensureActivity(r,activityId(r));
     if(!aid)return {forecastEntries:0,forecastOutputs:0,forecastNet:0,expenses:0,rows:[],collectedTtc:0,collectedMonthTtc:0,warnings:[]};
     const rows=(await query(`select q.id,q.number,q.document_type,q.status,q.created_at,q.total_ttc,q.amount_paid,q.part_cost,q.shipping_cost,q.mileage_km,q.mileage_total,q.mileage_mode,q.mileage_internal_rate,q.labor_internal_cost_ht,q.urssaf_rate,q.contribution_snapshot,q.vat_rate,q.purchase_vat_mode,q.purchase_vat_rate,q.coefficient_basis,q.coefficient_unit,q.coefficient_value,q.part_coefficient_percent,coalesce((select sum(i.quantity) from quote_items i where i.quote_id=q.id),1)::numeric part_quantity,coalesce((select sum(ir.penalty_amount) from invoice_reminders ir where ir.quote_id=q.id),0)::numeric total_penalty_amount,
-      -- Encaissé par document, source unique : paiements détaillés, sinon amount_paid.
-      (case when exists(select 1 from invoice_payments p where p.quote_id=q.id)
-            then coalesce((select sum(p.amount) from invoice_payments p where p.quote_id=q.id),0)
-            else coalesce(q.amount_paid,0) end)::numeric collected_amount
+      -- Encaissé par document : paiements datés prouvés uniquement.
+      coalesce((select sum(p.amount) from invoice_payments p where p.quote_id=q.id),0)::numeric collected_amount
       from quotes q where q.organization_id=$1 and q.activity_id=$2 and ((q.document_type='quote' and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','rejected','refused','expired','void','deleted')) or (q.document_type='invoice' and q.payment_status<>'paid' and lower(coalesce(q.status,'')) not in ('canceled','cancelled','void','deleted'))) order by q.created_at desc`,[org,aid])).rows;
     const cashForecast=await documentForecastEntries(org,aid);
     // Encaissements réels (source unique) : la trésorerie ne les ignorait plus.
@@ -2771,8 +2827,8 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
       const vat=purchaseVatTreatment({vatRate:x.vat_rate,purchaseVatMode:x.purchase_vat_mode,purchaseVatRate:x.purchase_vat_rate,partCost:x.part_cost,shippingCost:x.shipping_cost});
       if(vat.warning&&!warnings.includes(vat.warning))warnings.push(vat.warning);
       // Sortie TVA d'achat = décaissement (définitive en franchise, déductible sinon mais payée).
-      const caHt=Number(x.total_ttc||0)/(1+Number(x.vat_rate||0)/100);
-      const rates=Array.isArray(x.contribution_snapshot)&&x.contribution_snapshot.length?x.contribution_snapshot.filter((c:any)=>String(c?.basis||'ca_ht')==='ca_ht').reduce((t:any,c:any)=>t+Number(c?.rate||0),0):Number(x.urssaf_rate||0);
+      const caHt=htFromTtc(x.total_ttc,x.vat_rate).ht;
+      const rates=Array.isArray(x.contribution_snapshot)&&x.contribution_snapshot.length?sumRatePercents(x.contribution_snapshot.filter((c:any)=>String(c?.basis||'ca_ht')==='ca_ht').map((c:any)=>c?.rate)):normalizeRatePercent(x.urssaf_rate);
       if(caHt>0&&!(rates>0)){const w=socialZeroWarning(caHt,0);if(w&&!warnings.includes(w))warnings.push(w);}
       return n+p+vat.definitive+vat.deductible+caHt*rates/100},0);
     const forecastExpenses=rows.reduce((n:any,x:any)=>n+directCost(x),0);
@@ -2780,15 +2836,12 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     const expenseToReimburse=Number(er.to_reimburse||0);
     const potentialIn=rows.filter((x:any)=>x.document_type==='quote'&&String(x.status||'').toLowerCase()!=='accepted').reduce((n:any,x:any)=>n+Number(x.total_ttc||0),0);
     const signedIn=cashForecast.quotesTtc;
-    // Reste dû engagé, fusion lot1/main + lot2 : formule de aurion_invoice_amount_due
-    // (total TTC + majorations − avoirs émis, plancher 0 par facture) mais encaissé en
-    // source unique lot2 (paiements détaillés, sinon amount_paid) au lieu du seul
-    // amount_paid — jamais de double compte, avoirs toujours déduits.
+    // Reste dû engagé : total TTC + majorations − paiements prouvés − avoirs
+    // émis, plancher 0 par facture. Le legacy sans ligne reste dû tant qu'il
+    // n'est pas rapproché par un paiement enregistré.
     const committedIn=Number((await query(`select coalesce(sum(greatest(0::numeric,coalesce(q.total_ttc,0)
       +coalesce((select sum(ir.penalty_amount) from invoice_reminders ir where ir.quote_id=q.id and ir.organization_id=q.organization_id),0)
-      -(case when exists(select 1 from invoice_payments p where p.quote_id=q.id)
-             then coalesce((select sum(p.amount) from invoice_payments p where p.quote_id=q.id),0)
-             else coalesce(q.amount_paid,0) end)
+      -coalesce((select sum(p.amount) from invoice_payments p where p.quote_id=q.id),0)
       -coalesce((select sum(cn.total_ttc) from quotes cn where cn.organization_id=q.organization_id
         and cn.reverses_document_id=q.id and cn.document_type='credit_note'
         and lower(coalesce(cn.status,'')) not in ('draft','brouillon','canceled','cancelled','annulé','annule','void','deleted')),0))),0)::numeric total
@@ -2818,7 +2871,8 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     try{
       const {accountingReportPdf}=await import('../services/accounting-report.js');
       const x=await accountingReportPdf(r.auth!.organizationId,aid,year);
-      return reply.header('Content-Type','application/pdf').header('Cache-Control','no-store').header('Content-Disposition',`inline; filename="export-comptable-${year}.pdf"`).send(x.buffer);
+      assertValidPdfBuffer(x.buffer);
+      return reply.header('Content-Type','application/pdf').header('Content-Length',String(x.buffer.length)).header('Cache-Control','no-store').header('Content-Disposition',`inline; filename="export-comptable-${year}.pdf"`).send(x.buffer);
     }catch(e:any){
       if(e?.message==='NOT_FOUND')return reply.code(404).send({error:'NOT_FOUND'});
       if(/soffice|libreoffice/i.test(String(e?.message||'')))return reply.code(503).send({error:'PDF_CONVERSION_UNAVAILABLE',message:'LibreOffice est requis pour générer ce PDF.'});

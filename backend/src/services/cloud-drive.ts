@@ -82,10 +82,11 @@ export function driveSetupStatus() {
     if (u.pathname !== '/cloud/google/callback' || u.search || u.hash || u.username || u.password) missing.push('GOOGLE_DRIVE_REDIRECT_URI (chemin /cloud/google/callback)');
     if (config.NODE_ENV === 'production' && u.protocol !== 'https:') missing.push('GOOGLE_DRIVE_REDIRECT_URI HTTPS');
   } catch { missing.push('GOOGLE_DRIVE_REDIRECT_URI invalide'); }
-  return { configured: missing.length === 0, missingConfiguration: missing };
+  // Diagnostic utilisateur (cahier point 7) : seul l'état est exposé, jamais les noms de variables ni les valeurs.
+  return { configured: missing.length === 0, state: missing.length === 0 ? 'connection_required' : 'not_configured' };
 }
 
-export function authorizationUrl(state: string, loginHint?: string) {
+export function authorizationUrl(state: string, loginHint?: string, codeChallenge?: string) {
   const u = new URL(AUTH_URL);
   u.searchParams.set('client_id', config.GOOGLE_CLIENT_ID);
   u.searchParams.set('redirect_uri', driveRedirectUri());
@@ -95,6 +96,7 @@ export function authorizationUrl(state: string, loginHint?: string) {
   u.searchParams.set('prompt', 'consent');
   u.searchParams.set('include_granted_scopes', 'false');
   u.searchParams.set('state', state);
+  if (codeChallenge) { u.searchParams.set('code_challenge', codeChallenge); u.searchParams.set('code_challenge_method', 'S256'); }
   if (loginHint && /^[^\s@]+@[^\s@]+$/.test(loginHint)) u.searchParams.set('login_hint', loginHint);
   return u.toString();
 }
@@ -112,8 +114,8 @@ async function tokenRequest(body: Record<string, string>) {
   return data as { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string };
 }
 
-export async function exchangeCode(code: string) {
-  return tokenRequest({ code, client_id: config.GOOGLE_CLIENT_ID, client_secret: config.GOOGLE_CLIENT_SECRET, redirect_uri: driveRedirectUri(), grant_type: 'authorization_code' });
+export async function exchangeCode(code: string, codeVerifier?: string) {
+  return tokenRequest({ code, client_id: config.GOOGLE_CLIENT_ID, client_secret: config.GOOGLE_CLIENT_SECRET, redirect_uri: driveRedirectUri(), grant_type: 'authorization_code', ...(codeVerifier ? { code_verifier: codeVerifier } : {}) });
 }
 
 async function audit(organizationId: string, userId: string | null, action: string, detail: Record<string, unknown> = {}) {
@@ -325,12 +327,20 @@ export function quotaSnapshot(row: any) {
   };
 }
 
+function connectionUsable(row: any): boolean {
+  return Boolean(row && row.status === 'connected' && (row.refresh_token_enc || (row.access_token_enc && row.expires_at && new Date(row.expires_at).getTime() > Date.now())));
+}
+
 export async function cloudStatus(organizationId: string) {
   const row = await connectionRow(organizationId);
   const counts = (await query(`select count(*) filter (where status in ('pending','syncing'))::int pending, count(*) filter (where status='error')::int errors, count(*) filter (where status='conflict')::int conflicts, count(*) filter (where status='synced')::int synced from cloud_documents where organization_id=$1`, [organizationId])).rows[0] || {};
+  // État réel : une ligne « connected » sans autorisation utilisable (renouvellement absent et accès expiré/absent)
+  // n'est pas une connexion active ; l'UI doit demander une reconnexion, pas afficher « synchronisé ».
+  const usable = connectionUsable(row);
+  const status = !row ? 'not_connected' : row.status === 'connected' && !usable ? 'connection_required' : row.status;
   return {
     provider: row?.provider || null, providerLabel: row ? 'Google Drive' : null,
-    status: row?.status || 'not_connected', accountEmail: row?.account_email || null,
+    status, accountEmail: row?.account_email || null,
     connectedAt: row?.connected_at || null, rootFolder: row?.root_folder_id ? ROOT_FOLDER_NAME : null,
     lastError: row?.last_error_code || null, quota: quotaSnapshot(row),
     server: { pending: Number(counts.pending || 0), errors: Number(counts.errors || 0), conflicts: Number(counts.conflicts || 0), synced: Number(counts.synced || 0) },

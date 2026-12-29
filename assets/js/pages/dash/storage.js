@@ -72,11 +72,14 @@ async function bindActivityLogos(){
       try{const r=await api.activityLogo(id);if(!r.ok)throw 0;preview.innerHTML=`<img alt="Logo de l’activité" src="${URL.createObjectURL(await r.blob())}">`;remove.hidden=false}
       catch{preview.innerHTML='<span class="muted">Logo de l’entreprise (repli)</span>';remove.hidden=true}
     };
-    if(activity?.has_logo)show();
+    // Lot 5 (point 15) : sans logo propre, l'aperçu montre réellement le logo
+    // d'entreprise utilisé en repli (isolation par activité inchangée).
+    const showFallback=async()=>{if(!S.company?.has_logo){preview.innerHTML='<span class="muted">Aucun logo (ni activité, ni entreprise)</span>';return}try{const r=await api.organizationLogo();if(!r.ok)throw 0;preview.innerHTML=`<img alt="Logo de l’entreprise (repli)" src="${URL.createObjectURL(await r.blob())}"><span class="muted">Logo de l’entreprise (repli)</span>`}catch{preview.innerHTML='<span class="muted">Logo de l’entreprise (repli)</span>'}};
+    if(activity?.has_logo)show();else showFallback();
     form?.addEventListener('submit',async ev=>{ev.preventDefault();const f=form.querySelector('input[type=file]')?.files?.[0];if(!f){status.textContent='Choisissez une image.';return}if(!['image/png','image/jpeg'].includes(f.type)||f.size>2*1024*1024){status.textContent='Image PNG ou JPEG de 2 Mo maximum — le WebP ne peut pas être affiché sur les documents.';return}try{await api.uploadActivityLogo(id,f);if(activity)activity.has_logo=true;status.textContent='Logo de l’activité enregistré.';toast('Logo de l’activité enregistré.','success');show()}catch(x){status.textContent=x.message}});
     remove?.addEventListener('click',async()=>{
       if(!await askConfirm({title:'Retirer le logo de cette activité ?',message:'Les nouveaux documents de cette activité utiliseront le logo de l’entreprise. Les documents déjà émis ne sont pas modifiés.',confirmLabel:'Retirer le logo',danger:true}))return;
-      try{await api.deleteActivityLogo(id);if(activity)activity.has_logo=false;status.textContent='Logo retiré : repli sur le logo de l’entreprise.';show()}catch(x){status.textContent=x.message}});
+      try{await api.deleteActivityLogo(id);if(activity)activity.has_logo=false;status.textContent='Logo retiré : repli sur le logo de l’entreprise.';remove.hidden=true;showFallback()}catch(x){status.textContent=x.message}});
   }
 }
 

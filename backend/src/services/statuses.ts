@@ -48,3 +48,19 @@ export function sqlStatusList(statuses: readonly string[]): string {
 export function isClosedStatus(status: string | null | undefined, closed: readonly string[] = CANCELED_DOCUMENT_STATUSES): boolean {
   return closed.includes(String(status ?? '').toLowerCase());
 }
+
+/** Libellés français des statuts document/paiement : jamais de statut brut à l'écran. */
+export const DOCUMENT_STATUS_LABELS_FR: Record<string, string> = {
+  draft: 'Brouillon', issued: 'Émise', sent: 'Envoyée', accepted: 'Accepté',
+  rejected: 'Refusé', refused: 'Refusé', expired: 'Expiré', canceled: 'Annulé',
+  cancelled: 'Annulé', annulé: 'Annulé', annule: 'Annulé', void: 'Annulé',
+  deleted: 'Supprimé', paid: 'Réglée', partially_paid: 'Partiellement réglée',
+  unpaid: 'Non réglée', overdue: 'En retard', pending: 'En attente',
+  open: 'Ouvert', closed: 'Clôturé', completed: 'Terminé', active: 'Actif',
+};
+
+export function documentStatusLabelFr(status: string | null | undefined): string {
+  const key = String(status ?? '').trim().toLowerCase();
+  if (!key) return '—';
+  return DOCUMENT_STATUS_LABELS_FR[key] || 'Statut inconnu';
+}

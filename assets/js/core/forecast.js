@@ -12,15 +12,20 @@ const number = (value, max) => {
   const parsed = Number(value ?? 0);
   return Number.isFinite(parsed) ? Math.min(max, Math.max(0, parsed)) : 0;
 };
+// Précision métier : montants au centime, taux au millième de point, additions
+// de taux en millièmes entiers (25,6 + 0,2 = 25,8, jamais 25.800000000000004).
+export const roundCent = value => Math.sign(Number(value)||0) * Math.round(Math.abs(Number(value)||0) * 100 + 1e-9) / 100;
+export const normalizeRate = value => Math.sign(Number(value)||0) * Math.round(Math.abs(Number(value)||0) * 1000 + 1e-9) / 1000;
+export const sumRates = values => values.reduce((sum, v) => sum + Math.round(normalizeRate(v) * 1000), 0) / 1000;
 
 export function normalizeForecastAssumptions(value = {}) {
   return {
     potentialClientsPerMonth: Math.round(number(value.potentialClientsPerMonth, 10000) * 10) / 10,
-    averageTicketTtc: number(value.averageTicketTtc, 1000000),
-    averageTicketHt: number(value.averageTicketHt, 1000000),
-    variableCostPerRepair: number(value.variableCostPerRepair, 1000000),
-    fixedMonthlyCosts: number(value.fixedMonthlyCosts, 10000000),
-    reservePercent: number(value.reservePercent, 100),
+    averageTicketTtc: roundCent(number(value.averageTicketTtc, 1000000)),
+    averageTicketHt: roundCent(number(value.averageTicketHt, 1000000)),
+    variableCostPerRepair: roundCent(number(value.variableCostPerRepair, 1000000)),
+    fixedMonthlyCosts: roundCent(number(value.fixedMonthlyCosts, 10000000)),
+    reservePercent: normalizeRate(number(value.reservePercent, 100)),
   };
 }
 
@@ -65,7 +70,7 @@ export function deriveAutomaticForecastAssumptions(documents = [], activity = {}
     if (explicitHt > 0) return explicitHt;
     const ttc = positiveNumber(document.total_ttc);
     const vatRate = positiveNumber(document.vat_rate);
-    return ttc > 0 ? ttc / (1 + vatRate / 100) : 0;
+    return ttc > 0 ? roundCent(ttc / (1 + normalizeRate(vatRate) / 100)) : 0;
   }).filter(value => value > 0);
   const directCost = document => {
     const parts = positiveNumber(document.part_cost);
@@ -82,7 +87,7 @@ export function deriveAutomaticForecastAssumptions(documents = [], activity = {}
     const purchaseVatRate = document.purchase_vat_mode === 'exempt'
       ? 0
       : (purchaseVatKnown ? positiveNumber(document.purchase_vat_rate) : vatRateDoc);
-    return parts + shipping + labor + mileage + (parts + shipping) * purchaseVatRate / 100;
+    return roundCent(parts + shipping + labor + mileage + (parts + shipping) * normalizeRate(purchaseVatRate) / 100);
   };
   let purchaseVatUnknown = false;
   const costValues = sample.map(({ document }) => directCost(document));
@@ -93,25 +98,25 @@ export function deriveAutomaticForecastAssumptions(documents = [], activity = {}
   let reservePercent = 0;
   let reserveSource = 'Aucun taux de cotisations disponible : provision à 0 %.';
   if (configuredContributions.length) {
-    reservePercent = configuredContributions.reduce((sum, item) => sum + positiveNumber(item.rate), 0);
+    reservePercent = sumRates(configuredContributions.map(item => item.rate));
     reserveSource = 'Somme des taux de cotisations configurés pour cette activité.';
   } else {
     const rawActivityRate = activity.urssaf_rate ?? activity.urssafRate;
     if (rawActivityRate !== null && rawActivityRate !== undefined && rawActivityRate !== '') {
-      reservePercent = positiveNumber(rawActivityRate);
+      reservePercent = normalizeRate(rawActivityRate);
       reserveSource = 'Taux de cotisations configuré pour cette activité.';
     } else {
       const historicalRates = sample.map(({ document }) => {
         if (Array.isArray(document.contribution_snapshot) && document.contribution_snapshot.length) {
-          return document.contribution_snapshot
+          return sumRates(document.contribution_snapshot
             .filter(item => item && String(item.basis || 'ca_ht').toLowerCase() === 'ca_ht')
-            .reduce((sum, item) => sum + positiveNumber(item.rate), 0);
+            .map(item => item.rate));
         }
-        if (document.urssaf_rate !== null && document.urssaf_rate !== undefined) return positiveNumber(document.urssaf_rate);
+        if (document.urssaf_rate !== null && document.urssaf_rate !== undefined) return normalizeRate(document.urssaf_rate);
         return null;
       }).filter(value => value !== null);
       if (historicalRates.length) {
-        reservePercent = average(historicalRates);
+        reservePercent = normalizeRate(average(historicalRates));
         reserveSource = 'Taux moyens enregistrés dans les documents récents.';
       }
     }
@@ -160,11 +165,11 @@ export function deriveAutomaticForecastAssumptions(documents = [], activity = {}
 export function calculateForecast(value = {}) {
   const assumptions = normalizeForecastAssumptions(value);
   const repairsPerMonth = assumptions.potentialClientsPerMonth;
-  const monthlyEntries = repairsPerMonth * assumptions.averageTicketTtc;
-  const monthlyVariableCosts = repairsPerMonth * assumptions.variableCostPerRepair;
+  const monthlyEntries = roundCent(repairsPerMonth * assumptions.averageTicketTtc);
+  const monthlyVariableCosts = roundCent(repairsPerMonth * assumptions.variableCostPerRepair);
   // Les cotisations configurées par Aurion ont pour base le chiffre d'affaires HT.
-  const monthlyEntriesHt = repairsPerMonth * assumptions.averageTicketHt;
-  const monthlyReserve = monthlyEntriesHt * assumptions.reservePercent / 100;
+  const monthlyEntriesHt = roundCent(repairsPerMonth * assumptions.averageTicketHt);
+  const monthlyReserve = roundCent(monthlyEntriesHt * assumptions.reservePercent / 100);
   const monthlyOutputs = monthlyVariableCosts + assumptions.fixedMonthlyCosts + monthlyReserve;
   return {
     assumptions,

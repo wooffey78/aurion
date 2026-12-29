@@ -12,12 +12,12 @@ const { monthlyReportData } = await import('../dist/services/monthly-report.js')
 
 const src = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
 
-test('source unique encaissé : union paiements + payées sans ligne, factures non annulées', () => {
+test('source unique encaissé : paiements datés prouvés uniquement, legacy signalé hors encaissé', () => {
   const cte = collectedPaymentsCte({ org: '$1', activity: '$2' });
   assert.match(cte, /invoice_payments p join quotes q/);
-  assert.match(cte, /union all/);
-  assert.match(cte, /payment_status in \('paid','partially_paid'\)/);
-  assert.match(cte, /not exists\(select 1 from invoice_payments p2/);
+  assert.doesNotMatch(cte, /union all/);
+  assert.doesNotMatch(cte, /payment_status in/);
+  assert.doesNotMatch(cte, /amount_paid amount/);
   assert.match(cte, /document_type='invoice'/);
   assert.match(cte, /'canceled','cancelled'/);
   // Tous les agrégats passent par la source unique, plus de requête paiements-seuls.
@@ -76,7 +76,7 @@ test('catégories sur encaissé proratisé, résidu MO/km/remise inclus, sans li
       { invoice_id: 'a', collected_date: '2026-03-10', amount: 500, total_ttc: 1000, total_ht: 1000,
         doc_category: 'services_bic',
         items: [{ amountHt: 600, category: 'services_bic' }, { amountHt: -100, category: 'services_bic' }] },
-      // Payée sans ligne (source unique), sans lignes : 1200 TTC / 1000 HT vente.
+      // Encaissement prouvé sans lignes d'items : 1200 TTC / 1000 HT vente.
       { invoice_id: 'b', collected_date: '2026-03-12', amount: 1200, total_ttc: 1200, total_ht: 1000,
         doc_category: 'vente_bic', items: [] },
       // Non affecté : compté au CA/seuils, cotisations 0 + alerte.
