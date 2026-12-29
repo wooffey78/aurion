@@ -4,6 +4,28 @@ import AdmZip from 'adm-zip';
 import crypto from 'node:crypto';
 import { db, query, beginTenant } from '../db.js';
 
+// Lot 4 (cahier §13) — schéma/version explicites : enveloppe JSON versionnée acceptée
+// uniquement en version connue ; un JSON historique sans enveloppe reste lisible mais
+// signalé « legacy-unversioned ». Aucun code exécutable n'est importé.
+export const IMPORT_SCHEMA = 'aurion-import';
+export const IMPORT_SCHEMA_VERSION = 1;
+const EXECUTABLE_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'script', 'eval', 'function']);
+function hasExecutableContent(value: any, depth = 0): boolean {
+  if (depth > 8) return true;
+  if (typeof value === 'string') return /^\s*(javascript:|data:text\/html)/i.test(value);
+  if (Array.isArray(value)) return value.some(item => hasExecutableContent(item, depth + 1));
+  if (value && typeof value === 'object') return Object.entries(value).some(([key, item]) => EXECUTABLE_KEYS.has(key.toLowerCase()) || hasExecutableContent(item, depth + 1));
+  return false;
+}
+function validateJsonEnvelope(parsed: any): { ok: boolean; schema: string; message?: string } {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: true, schema: 'legacy-unversioned' };
+  const declaredSchema = parsed.schema ?? parsed.$schema;
+  const declaredVersion = parsed.schemaVersion ?? parsed.formatVersion;
+  if (declaredSchema === undefined && declaredVersion === undefined) return { ok: true, schema: 'legacy-unversioned' };
+  if (declaredSchema !== undefined && String(declaredSchema) !== IMPORT_SCHEMA) return { ok: false, schema: String(declaredSchema), message: `Schéma JSON inconnu « ${String(declaredSchema).slice(0, 80)} » : fichier refusé, aucune donnée importée.` };
+  if (Number(declaredVersion) !== IMPORT_SCHEMA_VERSION) return { ok: false, schema: IMPORT_SCHEMA, message: `Version de schéma JSON non prise en charge (${String(declaredVersion).slice(0, 40)}) : seule la version ${IMPORT_SCHEMA_VERSION} est acceptée, fichier refusé.` };
+  return { ok: true, schema: `${IMPORT_SCHEMA}/v${IMPORT_SCHEMA_VERSION}` };
+}
 const str = (v: unknown, max = 32000) => String(v ?? '').trim().slice(0, max);
 const xmlText = (xml: string) => xml.replace(/<w:tab\b[^>]*\/>|<text:tab\b[^>]*\/>/g, '\t').replace(/<\/w:p>|<\/text:p>|<\/p>/g, '\n').replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_m, n) => String.fromCodePoint(Number(n))).replace(/[ \t\u00a0]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim().slice(0, 50000);
 const extractDocxText = (buffer: Buffer, ext: string) => {
@@ -178,7 +200,7 @@ function parseImportFile(name: string, mime: string, buffer: Buffer): { sources:
     if (fileExt === '.xlsx') { try { for(const sheet of parseXlsx(bytes)){sources.push({name:`${fileName} / ${sheet.name}`,type:'table',content:JSON.stringify(sheet.rows).slice(0,50000),rows:sheet.rows});} } catch { warnings.push(`${fileName}: classeur XLSX illisible.`); } return; }
     if (fileExt === '.xls') { warnings.push(`${fileName}: format XLS ancien non pris en charge. Exportez-le en XLSX ou CSV.`); return; }
     if (fileExt === '.csv' || fileExt === '.tsv') { const rows0=parseDelimited(bytes.toString('utf8'),fileExt==='.tsv'?'\t':undefined);const headers=(rows0.shift()||[]).map((x,i)=>safeText(x,160)||`colonne_${i+1}`);const rows=rows0.slice(0,1500).map(row=>Object.fromEntries(headers.map((h,i)=>[h,row[i]??''])));sources.push({name:fileName,type:'table',content:JSON.stringify(rows).slice(0,60000),rows});return; }
-    if(fileExt==='.json'){try{const parsed=JSON.parse(bytes.toString('utf8'));const rows=objectRows(parsed);sources.push({name:fileName,type:'json',content:JSON.stringify(parsed).slice(0,60000),...(rows.length?{rows}:{})});}catch{warnings.push(`${fileName}: JSON invalide.`);}return;}
+    if(fileExt==='.json'){try{const parsed=JSON.parse(bytes.toString('utf8'));const envelope=validateJsonEnvelope(parsed);if(!envelope.ok){warnings.push(`${fileName}: ${envelope.message}`);return;}if(hasExecutableContent(parsed)){warnings.push(`${fileName}: contenu exécutable détecté, fichier refusé.`);return;}const rows=objectRows(parsed);sources.push({name:fileName,type:'json',content:JSON.stringify(parsed).slice(0,60000),...(rows.length?{rows}:{})});if(envelope.schema==='legacy-unversioned')warnings.push(`${fileName}: JSON sans schéma/version déclarés (ancien format) — vérifiez le diff champ par champ avant import.`);}catch{warnings.push(`${fileName}: JSON invalide.`);}return;}
     if(fileExt==='.xml'){const raw=bytes.toString('utf8');const rows=parseXmlRows(raw);sources.push({name:fileName,type:rows.length?'table':'text',content:xmlText(raw).slice(0,50000),...(rows.length?{rows}:{})});return;}
     if(fileExt==='.sql'){if(!isSafeStructuredText(bytes)){warnings.push(`${fileName}: dump SQL binaire ignoré.`);return;}sources.push({name:fileName,type:'sql-text',content:bytes.toString('utf8').slice(0,50000)});warnings.push(`${fileName}: dump SQL lu comme texte uniquement ; aucune instruction SQL n’est exécutée. Exportez les tables utiles en CSV pour les importer.`);return;}
     if(fileExt==='.docx'||fileExt==='.odt'){const text=extractDocxText(bytes,fileExt);if(text)sources.push({name:fileName,type:'text',content:text});else warnings.push(`${fileName}: texte non extrait.`);return;}
@@ -202,14 +224,38 @@ function deterministicImportCandidates(sources: Array<{name:string;type:string;c
   }
   return records;
 }
+// Lot 4 — diff champ par champ : l'existant est relu dans les mêmes noms canoniques que
+// les données importées, pour montrer avant/après et fournir la sauvegarde du lot.
+const EXISTING_FIELDS: Record<string, Record<string, string>> = {
+  company: { name:'name', activity:'activity', customActivity:'custom_activity', siren:'siren', siret:'siret', legalForm:'legal_form', website:'website', address:'address', postalCode:'postal_code', city:'city' },
+  client: { name:'name', email:'email', phone:'phone', address:'address', interventionAddress:'intervention_address', siret:'siret', estimatedMinutes:'estimated_minutes' },
+  supplier: { name:'name', legalName:'legal_name', email:'email', phone:'phone', website:'website', notes:'notes', siren:'siren', siret:'siret', address:'address', postalCode:'postal_code', city:'city', legalForm:'legal_form' },
+  product: { name:'name', category:'category', model:'model', variant:'variant', color:'color', quality:'quality', reference:'reference', stock:'stock', sellingPrice:'selling_price', saleCoefficientPercent:'sale_coefficient_percent', notes:'notes' },
+  service: { name:'name', description:'description', durationMinutes:'default_duration_minutes', defaultPrice:'default_price' },
+  quote: { number:'number', clientName:'client_name', intervention:'intervention', product:'product', status:'status', vatRate:'vat_rate', totalHt:'total_ht', totalTva:'total_tva', totalTtc:'total_ttc' },
+  invoice: { number:'number', clientName:'client_name', intervention:'intervention', product:'product', status:'status', vatRate:'vat_rate', totalHt:'total_ht', totalTva:'total_tva', totalTtc:'total_ttc' },
+};
+function existingSnapshot(entity: string, row: any): Record<string, any> | null {
+  if (!row) return null;
+  const map = EXISTING_FIELDS[entity] || {};
+  return Object.fromEntries(Object.entries(map).map(([field, column]) => [field, row[column] ?? null]));
+}
+function fieldChanges(before: Record<string, any> | null, after: Record<string, any>): Array<{ field: string; before: any; after: any }> {
+  if (!before) return [];
+  const norm = (v: any) => v === null || v === undefined || v === '' ? null : (typeof v === 'number' || /^\d+(\.\d+)?$/.test(String(v).trim()) ? Number(v) : String(v).trim());
+  return Object.keys(before)
+    .filter(field => after[field] !== null && after[field] !== undefined && after[field] !== '')
+    .filter(field => norm(before[field]) !== norm(after[field]))
+    .map(field => ({ field, before: before[field] ?? null, after: after[field] }));
+}
 async function detectImportDuplicates(organizationId:string,records:any[]) {
   const [companyRow,clients,suppliers,parts,services,quotes]=await Promise.all([
-    query('select id,name,siren,siret from organizations where id=$1',[organizationId]),
-    query('select id,name,email,siret from clients where organization_id=$1 order by created_at desc limit 5000',[organizationId]),
-    query('select id,name,email,siren,siret from suppliers where organization_id=$1 order by created_at desc limit 5000',[organizationId]),
-    query('select id,name,reference,model from parts where organization_id=$1 order by created_at desc limit 5000',[organizationId]),
-    query('select id,name from interventions where organization_id=$1 order by created_at desc limit 5000',[organizationId]),
-    query('select q.id,q.number,q.document_type,c.name as client_name from quotes q left join clients c on c.id=q.client_id where q.organization_id=$1 order by q.created_at desc limit 10000',[organizationId]),
+    query('select id,name,activity,custom_activity,siren,siret,legal_form,website,address,postal_code,city from organizations where id=$1',[organizationId]),
+    query('select id,name,email,phone,address,intervention_address,siret,estimated_minutes from clients where organization_id=$1 order by created_at desc limit 5000',[organizationId]),
+    query('select id,name,legal_name,email,phone,website,notes,siren,siret,address,postal_code,city,legal_form from suppliers where organization_id=$1 order by created_at desc limit 5000',[organizationId]),
+    query('select id,name,category,model,variant,color,quality,reference,stock,selling_price,sale_coefficient_percent,notes from parts where organization_id=$1 order by created_at desc limit 5000',[organizationId]),
+    query('select id,name,description,default_duration_minutes,default_price from interventions where organization_id=$1 order by created_at desc limit 5000',[organizationId]),
+    query('select q.id,q.number,q.document_type,q.intervention,q.product,q.status,q.vat_rate,q.total_ht,q.total_tva,q.total_ttc,c.name as client_name from quotes q left join clients c on c.id=q.client_id where q.organization_id=$1 order by q.created_at desc limit 10000',[organizationId]),
   ]);
   const matchRecord=(r:any)=>{
     const d=r.data||{}; let found:any=null;
@@ -219,9 +265,9 @@ async function detectImportDuplicates(organizationId:string,records:any[]) {
     else if(r.entity==='product')found=parts.rows.find(x=>(d.reference&&String(x.reference||'').toLowerCase()===String(d.reference).toLowerCase())||(!d.reference&&keyNorm(x.name)===keyNorm(d.name)&&keyNorm(x.model)===keyNorm(d.model)));
     else if(r.entity==='service')found=services.rows.find(x=>keyNorm(x.name)===keyNorm(d.name));
     else if(r.entity==='quote'||r.entity==='invoice')found=quotes.rows.find(x=>String(x.document_type)===r.entity&&d.number&&String(x.number).toLowerCase()===String(d.number).toLowerCase());
-    if(found){r.duplicate=true;r.duplicateOf=String(found.id);r.duplicateLabel=safeText(found.name||found.number||found.client_name||'Élément existant',240);r.defaultAction='skip';}
-    else {r.duplicate=false;r.duplicateOf=null;r.duplicateLabel='';r.defaultAction=r.entity==='company'?'update':'create';}
-    if(r.entity==='company')r.defaultAction='update';
+    if(found){r.duplicate=true;r.duplicateOf=String(found.id);r.duplicateLabel=safeText(found.name||found.number||found.client_name||'Élément existant',240);r.defaultAction='skip';r.existing=existingSnapshot(r.entity,found);r.fieldChanges=fieldChanges(r.existing,r.data||{});r.importStatus=r.fieldChanges.length?'modified':'identical';if(r.importStatus==='identical')r.defaultAction='skip';}
+    else {r.duplicate=false;r.duplicateOf=null;r.duplicateLabel='';r.defaultAction=r.entity==='company'?'update':'create';r.existing=null;r.fieldChanges=[];r.importStatus='new';}
+    if(r.entity==='company'&&r.importStatus==='modified')r.defaultAction='update';
     return r;
   };
   // De-duplicate candidates within this batch as well as against Aurion.
@@ -229,7 +275,7 @@ async function detectImportDuplicates(organizationId:string,records:any[]) {
   return records.map(r=>{
     matchRecord(r);
     const d=r.data||{};const key=[r.entity,keyNorm(d.email||d.siret||d.siren||d.reference||d.number||d.name||'')].join(':');
-    if(!r.duplicate&&seen.has(key)){r.duplicate=true;r.duplicateOf=seen.get(key).id;r.duplicateLabel=`Doublon dans les fichiers importés : ${seen.get(key).data?.name||seen.get(key).data?.number||'entrée précédente'}`;r.defaultAction='skip';}
+    if(!r.duplicate&&seen.has(key)){r.duplicate=true;r.duplicateOf=seen.get(key).id;r.duplicateLabel=`Doublon dans les fichiers importés : ${seen.get(key).data?.name||seen.get(key).data?.number||'entrée précédente'}`;r.defaultAction='skip';r.importStatus='duplicate-in-batch';r.existing=null;r.fieldChanges=[];}
     else if(!r.duplicate)seen.set(key,r);
     return r;
   });
@@ -244,6 +290,30 @@ async function commitAbsorption(request:FastifyRequest, body:any) {
   const org=String((request as any).auth?.organizationId||'');
   const priority:Record<string,number>={company:0,client:1,supplier:2,product:3,service:4,quote:5,invoice:6};const items=Array.isArray(body?.records)?body.records.slice(0,300).sort((a:any,b:any)=>(priority[String(a?.entity)]??99)-(priority[String(b?.entity)]??99)):[];
   if(!items.length)throw Object.assign(new Error('Aucun enregistrement sélectionné pour l’import.'),{statusCode:400});
+  // Lot 4 — validation schéma/version + pré-contrôle complet AVANT toute écriture :
+  // un lot invalide n'écrit rien (transaction atomique, aucun import partiel committé).
+  if(Number(body?.schemaVersion)!==IMPORT_SCHEMA_VERSION)throw Object.assign(new Error(`Version de schéma d’import non prise en charge : relancez l’analyse (version ${IMPORT_SCHEMA_VERSION} attendue).`),{statusCode:400});
+  const actionable=items.filter((item:any)=>!['skip','delete'].includes(String(item?.action||'create')));
+  const updateTargets=new Set<string>();
+  for(const item of actionable){
+    const entity=String(item?.entity||'');const action=String(item?.action||'create');
+    if(!['company','client','supplier','product','service','quote','invoice'].includes(entity))throw Object.assign(new Error('Type d’enregistrement non autorisé : lot refusé, rien n’a été importé.'),{statusCode:400});
+    if(!['create','update'].includes(action))throw Object.assign(new Error('Action d’import invalide : lot refusé, rien n’a été importé.'),{statusCode:400});
+    if(!item?.data||typeof item.data!=='object'||Array.isArray(item.data))throw Object.assign(new Error('Données d’une fiche invalides (objet attendu) : lot refusé, rien n’a été importé.'),{statusCode:400});
+    if(hasExecutableContent(item.data))throw Object.assign(new Error('Contenu exécutable détecté dans une fiche : lot refusé, rien n’a été importé.'),{statusCode:400});
+    if(entity==='company'&&action!=='update')throw Object.assign(new Error('La fiche entreprise ne peut être actualisée que par une action explicite « Mettre à jour ».'),{statusCode:400});
+    if(action==='update'&&entity!=='company'){
+      const target=String(item.duplicateOf||'');
+      if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(target))throw Object.assign(new Error('Mise à jour sans fiche cible identifiée : écrasement refusé, relancez la détection des doublons.'),{statusCode:400});
+      const key=`${entity}:${target}`;if(updateTargets.has(key))throw Object.assign(new Error('Deux mises à jour visent la même fiche dans ce lot : lot refusé, rien n’a été importé.'),{statusCode:400});updateTargets.add(key);
+    }
+  }
+  // Écrasement jamais silencieux : confirmation explicite dédiée + sauvegarde du lot
+  // concerné exportée (ou explicitement assumée) avant la première écriture.
+  if(actionable.some((item:any)=>String(item?.action)==='update')){
+    if(body?.confirmOverwrite!==true)throw Object.assign(new Error('Écrasement non confirmé : cochez la confirmation explicite des mises à jour avant d’importer.'),{statusCode:400});
+    if(body?.backupExported!==true&&body?.backupAcknowledged!==true)throw Object.assign(new Error('Sauvegarde avant écrasement requise : exportez la sauvegarde des fiches concernées avant d’importer.'),{statusCode:400});
+  }
   const requestedActivity=String(request.headers['x-aurion-activity-id']||'');
   const activity=(await query(requestedActivity?'select id from activities where id=$1 and organization_id=$2':'select id from activities where organization_id=$1 order by active desc,created_at asc limit 1',requestedActivity?[requestedActivity,org]:[org])).rows[0];
   const activityId=activity?.id?String(activity.id):null;
@@ -257,12 +327,8 @@ async function commitAbsorption(request:FastifyRequest, body:any) {
     for(let index=0;index<items.length;index++){
       const item=items[index]||{};const entity=String(item.entity||'');const action=String(item.action||'create');const d=item.data&&typeof item.data==='object'?item.data:{};
       if(action==='skip'||action==='delete'){outcome.skipped++;outcome.results.push({id:item.id,entity,status:'skipped',reason:'Ignoré ou retiré de l’import par l’utilisateur.'});continue;}
-      if(!['company','client','supplier','product','service','quote','invoice'].includes(entity)){outcome.failed++;outcome.results.push({id:item.id,entity,status:'failed',message:'Type d’enregistrement non autorisé.'});continue;}
-      if(!['create','update'].includes(action)){outcome.failed++;outcome.results.push({id:item.id,entity,status:'failed',message:'Action d’import invalide.'});continue;}
-      if(entity==='company'&&action!=='update'){outcome.failed++;outcome.results.push({id:item.id,entity,status:'failed',message:'La fiche entreprise existante ne peut être actualisée que par une action explicite « Mettre à jour ».'});continue;}
       const duplicateId=String(item.duplicateOf||'');const idLooksUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(duplicateId);
       try{
-        await conn.query(`savepoint absorption_item_${index}`);
         if(entity==='company'){
           const values={name:stringField(d,'name',180),activity:stringField(d,'activity',180),customActivity:stringField(d,'customActivity',240),siren:stringField(d,'siren',9)?.replace(/\D/g,'')||null,siret:stringField(d,'siret',14)?.replace(/\D/g,'')||null,legalForm:stringField(d,'legalForm',160),website:stringField(d,'website',2048),address:stringField(d,'address',500),postalCode:stringField(d,'postalCode',20),city:stringField(d,'city',160)};
           if(values.siren&&values.siren.length!==9)throw new Error('SIREN invalide : la valeur doit comporter 9 chiffres.');if(values.siret&&values.siret.length!==14)throw new Error('SIRET invalide : la valeur doit comporter 14 chiffres.');
@@ -318,8 +384,11 @@ async function commitAbsorption(request:FastifyRequest, body:any) {
           }
           outcome.results.push({id:item.id,entity,status:'saved',recordId:quoteId,number,reviewRequired:true});
         } else throw new Error('Type de donnée non pris en charge pour l’import.');
-        await conn.query(`release savepoint absorption_item_${index}`);
-      }catch(error:any){await conn.query(`rollback to savepoint absorption_item_${index}`).catch(()=>{});await conn.query(`release savepoint absorption_item_${index}`).catch(()=>{});outcome.failed++;outcome.results.push({id:item.id,entity,status:'failed',message:safeText(error?.message||'Enregistrement impossible.',500)});}
+      }catch(error:any){
+        // Lot 4 — atomicité : le premier échec annule TOUT le lot (rollback global
+        // ci-dessous), aucun import partiel n'est committé.
+        throw Object.assign(new Error(`Import annulé, aucune fiche modifiée : ${safeText(error?.message||'Enregistrement impossible.',400)}`),{statusCode:422,failedRecordId:item.id});
+      }
     }
     await conn.query('commit');
     return outcome;
@@ -343,7 +412,10 @@ export async function dataImportRoutes(app: FastifyInstance) {
       const normalized={records:deterministicImportCandidates(sources),warning:binaryFiles.length?'Les PDF et images sont conservés comme pièces non interprétées : exportez leurs données en CSV, XLSX ou JSON pour les importer.':''};
       const organizationId=(request as any).auth!.organizationId;
       const records=await detectImportDuplicates(organizationId,normalized.records.slice(0,180));
-      return {records,filesSeen,totalBytes:total,sourceCount:sources.length,warning:normalized.warning||'',warnings:warnings.slice(0,100),supported:['CSV','TSV','XLSX','JSON','XML','ZIP contenant ces formats','SQL comme texte non exécuté','DOCX','ODT','TXT'],limitations:['Les exports structurés et documents lisibles peuvent être absorbés.','Un accès direct à un logiciel tiers, une sauvegarde chiffrée ou un format propriétaire opaque nécessite son API ou un export ouvert.','Les données importées restent à vérifier ; aucun doublon n’est écrasé sans action explicite.']};
+      const summary={new:records.filter((r:any)=>r.importStatus==='new').length,identical:records.filter((r:any)=>r.importStatus==='identical').length,modified:records.filter((r:any)=>r.importStatus==='modified').length,duplicateInBatch:records.filter((r:any)=>r.importStatus==='duplicate-in-batch').length};
+      // Sauvegarde du lot concerné : état actuel des fiches qu'une mise à jour écraserait.
+      const backup={schema:'aurion-import-backup',schemaVersion:IMPORT_SCHEMA_VERSION,generatedAt:new Date().toISOString(),records:records.filter((r:any)=>r.existing).map((r:any)=>({entity:r.entity,id:r.duplicateOf,label:r.duplicateLabel,data:r.existing}))};
+      return {records,summary,backup,schemaVersion:IMPORT_SCHEMA_VERSION,filesSeen,totalBytes:total,sourceCount:sources.length,warning:normalized.warning||'',warnings:warnings.slice(0,100),supported:['CSV','TSV','XLSX','JSON','XML','ZIP contenant ces formats','SQL comme texte non exécuté','DOCX','ODT','TXT'],limitations:['Les exports structurés et documents lisibles peuvent être absorbés.','Un accès direct à un logiciel tiers, une sauvegarde chiffrée ou un format propriétaire opaque nécessite son API ou un export ouvert.','Les données importées restent à vérifier ; aucun doublon n’est écrasé sans action explicite.']};
     } catch(error:any) { request.log.error({statusCode:error?.statusCode},'Data import preview failed');return reply.code(Number(error?.statusCode)||502).send({error:'DATA_ABSORPTION_PREVIEW_FAILED',message:str(error?.message||'Les exports n’ont pas pu être analysés.',500)}); }
   });
   app.post('/data-import/commit', { bodyLimit: 6 * 1024 * 1024, config: { rateLimit: { max: 4, timeWindow: '1 minute' } } }, async (request, reply) => {

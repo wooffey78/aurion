@@ -1,18 +1,20 @@
 import { query } from '../db.js';
-import { collectedPaymentsCte, socialZeroWarning } from './collected-revenue.js';
+import { collectedPaymentsCte, unreconciledLegacyCte, legacyUnreconciledWarning, roundToCent } from './collected-revenue.js';
 export interface MonthRow { month:string; revenueHt:number; collectedTtc:number; vat:number; purchases:number; purchaseVat:number; purchaseVatDefinitive:number; social:number; mileage:number; invoiceCount:number; expenseReports?:number; warnings:string[] }
 const n=(v:any)=>Number(v||0);
 /** Comptabilité de trésorerie : chaque versement est affecté au mois d'encaissement,
  * le montant restant de la facture est d'abord affecté au principal puis aux majorations.
- * Source d'encaissement UNIQUE : collectedPaymentsCte (paiements détaillés ∪ factures
- * payées sans ligne) — la même pour écran, PDF, livre des recettes, FEC et rapport. */
+ * Source d'encaissement UNIQUE : collectedPaymentsCte (paiements datés prouvés
+ * uniquement) — la même pour écran, PDF, livre des recettes, FEC et rapport.
+ * Les factures réglées sans ligne de paiement sont signalées en avertissement
+ * (legacy non rapproché), jamais comptées en encaissé. */
 export async function monthlyAccounting(orgId:string,activityId:string,year?:number):Promise<MonthRow[]>{
  const filter=year?"and date_trunc('year',paid_at)=make_date($3,1,1)":'';
  const params:any[]=[orgId,activityId];if(year)params.push(year);
  const entParams:any[]=[orgId,activityId];if(year)entParams.push(year);
  const act=(await query('select vat_rate,vat_regime from activities where id=$1 and organization_id=$2',[activityId,orgId]).catch(()=>({rows:[]}))).rows[0]||{};
  const franchise=Number(act.vat_rate??-1)===0||/franchise|293|CIBS/i.test(String(act.vat_regime||''));
- const [inv,ent,exp,refunds]=await Promise.all([query(`
+ const [inv,ent,exp,refunds,legacy]=await Promise.all([query(`
    with ${collectedPaymentsCte({org:'$1',activity:'$2'})},
    payment_rows as (
      select cp.*,
@@ -68,12 +70,17 @@ export async function monthlyAccounting(orgId:string,activityId:string,year?:num
     coalesce(sum(r.amount*case when cn.total_ttc>0 then cn.total_ht/cn.total_ttc else 1 end*
       coalesce((select sum(coalesce((c->>'rate')::numeric,0)) from jsonb_array_elements(case when jsonb_typeof(cn.contribution_snapshot)='array' then cn.contribution_snapshot else '[]'::jsonb end) c where coalesce(c->>'basis','ca_ht')='ca_ht'),cn.urssaf_rate,0)/100),0)::numeric social
     from invoice_refunds r join quotes cn on cn.id=r.credit_note_id and cn.organization_id=r.organization_id
-    where r.organization_id=$1 and r.activity_id=$2 ${year?"and date_trunc('year',r.paid_at)=make_date($3,1,1)":''} group by 1`,entParams)]);
+    where r.organization_id=$1 and r.activity_id=$2 ${year?"and date_trunc('year',r.paid_at)=make_date($3,1,1)":''} group by 1`,entParams),
+  // Legacy non rapproché, filtré par activité et année : avertissement par mois, 0 € encaissé.
+  query(`with ${unreconciledLegacyCte({org:'$1',activity:'$2'})}
+    select to_char(date_trunc('month',legacy_at),'YYYY-MM-DD') as "month",
+           count(*)::int n, coalesce(sum(amount),0)::numeric total
+    from unreconciled_legacy where legacy_at is not null ${year?"and date_trunc('year',legacy_at)=make_date($3,1,1)":''} group by 1`,params)]);
  const byMonth=new Map<string,MonthRow>();
  const blank=(month:string):MonthRow=>({month,revenueHt:0,collectedTtc:0,vat:0,purchases:0,purchaseVat:0,purchaseVatDefinitive:0,social:0,mileage:0,invoiceCount:0,warnings:[]});
  for(const r of inv.rows){if(!r.month)continue;const k=String(r.month).slice(0,10);const row:MonthRow={...blank(k),revenueHt:n(r.revenue_ht),collectedTtc:n(r.collected_ttc),vat:n(r.vat),purchases:n(r.purchases),purchaseVat:n(r.purchase_vat),purchaseVatDefinitive:n(r.purchase_vat_definitive),social:n(r.social),mileage:n(r.mileage),invoiceCount:Number(r.invoice_count||0)};
    if(Number(r.purchase_vat_unknown||0)>0)row.warnings.push('TVA d’achat non renseignée en franchise en base (art. L. 233-3 du CIBS) sur au moins un document encaissé : charge définitive absente des coûts. Renseignez le taux fournisseur (ex. 20 %).');
-   if(Number(r.social_rate_missing||0)>0){const w=socialZeroWarning(row.revenueHt,row.social);if(w)row.warnings.push(w);}
+   if(Number(r.social_rate_missing||0)>0)row.warnings.push('Cotisations non calculables sur au moins un encaissement : aucun taux (snapshot du document ou taux URSSAF historique) n’est enregistré. Le montant affiché est donc incomplet ; vérifiez le taux avant toute déclaration.');
    byMonth.set(k,row)}
  for(const r of refunds.rows){if(!r.month)continue;const k=String(r.month).slice(0,10);const cur:MonthRow=byMonth.get(k)||blank(k);cur.collectedTtc-=n(r.ttc);cur.revenueHt-=n(r.ht);cur.vat-=n(r.vat);cur.social-=n(r.social);byMonth.set(k,cur)}
  for(const r of ent.rows){if(!r.month)continue;const k=String(r.month).slice(0,10);const cur=byMonth.get(k)||blank(k);cur.purchases+=n(r.purchases);cur.social+=n(r.social);cur.revenueHt+=n(r.sav);byMonth.set(k,cur)}
@@ -82,5 +89,8 @@ export async function monthlyAccounting(orgId:string,activityId:string,year?:num
    if(franchise){cur.purchases+=n(r.ttc);cur.purchaseVatDefinitive+=n(r.vat);cur.expenseReports=(cur.expenseReports||0)+n(r.ttc);}
    else{cur.purchases+=n(r.ht);cur.purchaseVat+=n(r.vat);cur.expenseReports=(cur.expenseReports||0)+n(r.ht);}
    byMonth.set(k,cur)}
+ for(const r of legacy.rows){if(!r.month)continue;const k=String(r.month).slice(0,10);const cur:MonthRow=byMonth.get(k)||blank(k);const w=legacyUnreconciledWarning(Number(r.n||0),n(r.total));if(w&&!cur.warnings.includes(w))cur.warnings.push(w);byMonth.set(k,cur)}
+ // Arrondi au centime de chaque agrégat mensuel : aucun résidu flottant ne remonte à l'écran.
+ for(const row of byMonth.values()){row.revenueHt=roundToCent(row.revenueHt);row.collectedTtc=roundToCent(row.collectedTtc);row.vat=roundToCent(row.vat);row.purchases=roundToCent(row.purchases);row.purchaseVat=roundToCent(row.purchaseVat);row.purchaseVatDefinitive=roundToCent(row.purchaseVatDefinitive);row.social=roundToCent(row.social);row.mileage=roundToCent(row.mileage);if(row.expenseReports!==undefined)row.expenseReports=roundToCent(row.expenseReports)}
  return [...byMonth.values()].sort((a,b)=>+new Date(b.month)-+new Date(a.month));
 }

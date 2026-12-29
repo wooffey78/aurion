@@ -2,7 +2,9 @@ import type PDFKit from 'pdfkit';
 import { query } from '../db.js';
 import { readPrivateObject } from './storage.js';
 import { monthlyAccounting } from './accounting.js';
-import { internalMileageCost } from './collected-revenue.js';
+import { internalMileageCost, normalizeRatePercent, formatRatePercent } from './collected-revenue.js';
+import { assertValidPdfBuffer } from './pdf-integrity.js';
+import { documentStatusLabelFr } from './statuses.js';
 
 const pdfkit = async () => (await import('pdfkit')).default as unknown as typeof PDFKit;
 const eur = (n: unknown) => { const v = Number(n || 0); const [i, d] = Math.abs(v).toFixed(2).split('.'); return `${v < 0 ? '-' : ''}${i!.replace(/\B(?=(\d{3})+(?!\d))/g, '\u00A0')},${d}\u00A0€`; };
@@ -28,7 +30,7 @@ function estimateDocumentContributions(document: any): { amount: number; source:
     : [];
   if (!snapshot.length) {
     const ht = Math.max(0, Number(document?.total_ht || 0));
-    return { amount: Math.round((ht * Math.max(0, Number(document?.urssaf_rate || 0)) / 100) * 100) / 100, source: 'legacy' };
+    return { amount: Math.round((ht * normalizeRatePercent(document?.urssaf_rate) / 100) * 100) / 100, source: 'legacy' };
   }
   // Base cotisations = HT total encaissable, km facturé inclus (élément du prix) :
   // même assiette que la comptabilité mensuelle sur encaissé.
@@ -39,7 +41,7 @@ function estimateDocumentContributions(document: any): { amount: number; source:
   for (const row of snapshot) {
     const basis = String(row.basis || 'ca_ht');
     const base = basis === 'gross_margin' ? grossMargin : basis === 'profit' ? provisionalProfit : caHt;
-    const amount = Math.round((Math.max(0, base) * Math.max(0, Number(row.rate || 0)) / 100) * 100) / 100;
+    const amount = Math.round((Math.max(0, base) * normalizeRatePercent(row.rate) / 100) * 100) / 100;
     total += amount;
     provisionalProfit = grossMargin - total;
   }
@@ -54,7 +56,7 @@ export async function accountingReportPdf(organizationId: string, activityId: st
   const logoBuffer: Buffer | null = effectiveLogoKey ? await readPrivateObject(effectiveLogoKey).catch(() => null) : null;
   const contributions=(await query('select name,rate,basis,variable from activity_contributions where activity_id=$1 order by position,name',[activityId])).rows;
   // Source unique : mêmes mois que l'écran (monthlyAccounting), plus de requête parallèle
-  // limitée aux paiements détaillés (facture payée sans ligne = 0 € dans le PDF avant).
+  // limitée aux paiements détaillés prouvés (legacy sans ligne signalé, jamais encaissé).
   const monthRows=await monthlyAccounting(organizationId,activityId,year);
   const issuedInvoiceCount=Number((await query(`select count(*)::int n from quotes where organization_id=$1 and activity_id=$2 and document_type='invoice' and extract(year from created_at)=$3 and lower(coalesce(status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')`,[organizationId,activityId,year])).rows[0]?.n||0);
   const months=monthRows.map(m=>({month:m.month,revenueHt:m.revenueHt,vat:m.vat,purchases:m.purchases,social:m.social,invoiceCount:m.invoiceCount}));
@@ -122,7 +124,7 @@ export async function accountingReportPdf(organizationId: string, activityId: st
       doc.roundedRect(L,y,W,20,5).fill(card);
       doc.font('Helvetica-Bold').fontSize(7.5).fillColor(muted).text('COTISATIONS CONFIGURÉES POUR L’ACTIVITÉ',L+10,y+6,{width:W-20,characterSpacing:1}); y+=26;
       for(const c of contributions){
-        const rate=c.rate===null||c.rate===undefined?'variable':`${Number(c.rate).toLocaleString('fr-FR',{maximumFractionDigits:4})} %`;
+        const rate=c.rate===null||c.rate===undefined?'variable':formatRatePercent(c.rate);
         writeFiscalLine(doc, L, R, y, `${c.name} · ${rate} · ${c.basis||'assiette selon régime'}`); y+=15;
       }
       y+=8;
@@ -151,7 +153,7 @@ export async function accountingReportPdf(organizationId: string, activityId: st
       const mileageText=mileage.mode==='client_price'
         ? `Frais km facturés ${eur(mileage.billed)} (${mileageKm} km × ${mileageRate} €/km)`
         : `Frais km facturés ${eur(0)} · coût interne ${eur(mileage.internalDirect)}${Number(q.mileage_internal_rate||0)>0?` (${mileageKm} km × ${mileageRate} €/km)`:''} (coût interne, non facturé)`;
-      writeLine(`${q.document_type==='invoice'?'FACTURE':'DEVIS'} ${q.number} · ${new Date(q.created_at).toLocaleDateString('fr-FR')} · ${q.client_name||'Sans client'}`,true);writeLine(`Statut paiement : ${q.payment_status||'—'} · Total TTC ${eur(q.total_ttc)} · HT ${eur(q.total_ht)} · TVA ${eur(q.total_tva)}`);writeLine(`Achats HT ${eur(q.part_cost)} · Livraison ${eur(q.shipping_cost)} · ${mileageText} · Marge ${eur(q.margin)} · Coefficient ${Number(q.coefficient_value!=null?q.coefficient_value:q.margin_coefficient_percent||0).toLocaleString('fr-FR')} ${q.coefficient_unit==='euro'?'€':'%'} (${q.coefficient_basis==='margin'?'marge':'pièces'}) · Taux URSSAF historique ${Number(q.urssaf_rate||0).toLocaleString('fr-FR')} %`);
+      writeLine(`${q.document_type==='invoice'?'FACTURE':'DEVIS'} ${q.number} · ${new Date(q.created_at).toLocaleDateString('fr-FR')} · ${q.client_name||'Sans client'}`,true);writeLine(`Statut paiement : ${documentStatusLabelFr(q.payment_status)} · Total TTC ${eur(q.total_ttc)} · HT ${eur(q.total_ht)} · TVA ${eur(q.total_tva)}`);writeLine(`Achats HT ${eur(q.part_cost)} · Livraison ${eur(q.shipping_cost)} · ${mileageText} · Marge ${eur(q.margin)} · Coefficient ${Number(q.coefficient_value!=null?q.coefficient_value:q.margin_coefficient_percent||0).toLocaleString('fr-FR')} ${q.coefficient_unit==='euro'?'€':'%'} (${q.coefficient_basis==='margin'?'marge':'pièces'}) · Taux URSSAF historique ${formatRatePercent(q.urssaf_rate)}`);
       for(const i of (q.items||[])){const suppliers=(i.suppliers||[]).map((z:any)=>`${z.name} ${eur(z.purchasePrice)}`).join(' ; ')||'Aucun fournisseur rattaché';writeLine(`  • ${i.quantity} × ${i.label} · achat ${eur(i.unitCost)} · vente ${eur(i.unitPrice)} · coef ${Number(i.saleCoefficientPercent||0).toLocaleString('fr-FR')} % · ${suppliers}`);}
       const contributionEstimate=estimateDocumentContributions(q);writeLine(`  Cotisations estimées (${contributionEstimate.source==='snapshot'?'taux et assiettes figés dans le document':'taux historique de secours'}) : ${eur(contributionEstimate.amount)} · TVA : ${eur(q.total_tva)} · Marge nette estimée : ${eur(Number(q.margin||0)-contributionEstimate.amount)}`);y+=8;
     }}
@@ -161,18 +163,18 @@ export async function accountingReportPdf(organizationId: string, activityId: st
     doc.font('Helvetica').fontSize(7.5).fillColor(muted).text('Document généré automatiquement par Aurion à partir des factures émises et des écritures saisies. Il ne remplace pas une déclaration fiscale ou sociale officielle ; les cotisations estimées utilisent les taux et assiettes enregistrés dans chaque document ; les anciens documents sans instantané utilisent un taux historique de secours.', L, y, { width: W, lineGap: 1.5 });
     doc.end();
   });
-  return { buffer, companyName: org.name || 'Entreprise' };
+  return { buffer: assertValidPdfBuffer(buffer), companyName: org.name || 'Entreprise' };
 }
 
 /** Export CSV comptable : une ligne par devis/facture avec les calculs utiles. */
 export async function accountingReportCsv(organizationId: string, activityId: string, year: number) {
   const activityContributions=(await query('select name,rate,basis,variable from activity_contributions where activity_id=$1 order by position,name',[activityId])).rows;
-  const contributionSummary=activityContributions.map(c=>`${c.name}: ${c.rate===null||c.rate===undefined?'variable':Number(c.rate).toLocaleString('fr-FR',{maximumFractionDigits:4})+' %'} (${c.basis||'assiette variable'})`).join(' | ');
+  const contributionSummary=activityContributions.map(c=>`${c.name}: ${c.rate===null||c.rate===undefined?'variable':formatRatePercent(c.rate)} (${c.basis||'assiette variable'})`).join(' | ');
   const rows=(await query(`select q.number,q.document_type,q.created_at,q.payment_status,q.total_ht,q.total_tva,q.total_ttc,q.part_cost,q.shipping_cost,q.mileage_km,q.mileage_rate,q.mileage_client_rate,q.mileage_internal_rate,q.mileage_total,q.mileage_mode,q.contribution_snapshot,q.margin,q.margin_coefficient_percent,q.coefficient_value,q.coefficient_unit,q.coefficient_basis,q.vat_rate,q.urssaf_rate,c.name client_name
     from quotes q left join clients c on c.id=q.client_id
     where q.organization_id=$1 and q.activity_id=$2 and extract(year from q.created_at)=$3 order by q.created_at asc`,[organizationId,activityId,year])).rows;
   const esc=(v:unknown)=>`"${String(v??'').replace(/"/g,'""')}"`;
   const head=['Type','Numéro','Date','Client','Statut paiement','HT','TVA','TTC','Achats HT','Livraison HT','Km','€/km','Frais km','Marge','Coefficient','Unité coefficient','Base coefficient','TVA %','Taux URSSAF historique %','Cotisations estimées (document)','Cotisations configurées activité','Origine estimation','Mode km','Frais km internes'];
-  const lines=rows.map(r=>{const estimate=estimateDocumentContributions(r);const mileage=mileageAccounting(r);return [r.document_type==='invoice'?'Facture':'Devis',r.number,new Date(r.created_at).toLocaleDateString('fr-FR'),r.client_name||'',r.payment_status||'',Number(r.total_ht||0).toFixed(2),Number(r.total_tva||0).toFixed(2),Number(r.total_ttc||0).toFixed(2),Number(r.part_cost||0).toFixed(2),Number(r.shipping_cost||0).toFixed(2),Number(r.mileage_km||0).toFixed(2),Number(mileage.mode==='client_price'?(r.mileage_client_rate??r.mileage_rate):r.mileage_internal_rate||0).toFixed(4),mileage.billed.toFixed(2),Number(r.margin||0).toFixed(2),Number(r.coefficient_value!=null?r.coefficient_value:r.margin_coefficient_percent||0).toFixed(2),r.coefficient_unit==='euro'?'€':'%',r.coefficient_basis==='margin'?'Marge':'Pièces',Number(r.vat_rate||0).toFixed(2),Number(r.urssaf_rate||0).toFixed(3),estimate.amount.toFixed(2),contributionSummary,estimate.source,mileage.mode==='client_price'?'Client':'Marge',mileage.internalDirect.toFixed(2)].map(esc).join(';')});
+  const lines=rows.map(r=>{const estimate=estimateDocumentContributions(r);const mileage=mileageAccounting(r);return [r.document_type==='invoice'?'Facture':'Devis',r.number,new Date(r.created_at).toLocaleDateString('fr-FR'),r.client_name||'',documentStatusLabelFr(r.payment_status),Number(r.total_ht||0).toFixed(2),Number(r.total_tva||0).toFixed(2),Number(r.total_ttc||0).toFixed(2),Number(r.part_cost||0).toFixed(2),Number(r.shipping_cost||0).toFixed(2),Number(r.mileage_km||0).toFixed(2),Number(mileage.mode==='client_price'?(r.mileage_client_rate??r.mileage_rate):r.mileage_internal_rate||0).toFixed(4),mileage.billed.toFixed(2),Number(r.margin||0).toFixed(2),Number(r.coefficient_value!=null?r.coefficient_value:r.margin_coefficient_percent||0).toFixed(2),r.coefficient_unit==='euro'?'€':'%',r.coefficient_basis==='margin'?'Marge':'Pièces',normalizeRatePercent(r.vat_rate).toFixed(2),normalizeRatePercent(r.urssaf_rate).toFixed(3),estimate.amount.toFixed(2),contributionSummary,estimate.source,mileage.mode==='client_price'?'Client':'Marge',mileage.internalDirect.toFixed(2)].map(esc).join(';')});
   return Buffer.from('\ufeff'+[head.map(esc).join(';'),...lines].join('\r\n'),'utf8');
 }

@@ -243,8 +243,7 @@ export function splitByCategory(lines: SplitLine[], docCategory: string | null |
  *
  * Base de CA (nouveauté main) : `revenue_basis` EXPLICITEMENT « billed » = facturé émis
  * (organisations non basculées) ; sinon (« collected », cas de Damien, ou valeur absente)
- * = ENCAISSÉ daté, source unique collectedPaymentsCte (paiements détaillés ∪ factures
- * payées sans ligne, annulées exclues) PLUS les remboursements d'avoirs datés en négatif
+ * = ENCAISSÉ daté, source unique collectedPaymentsCte (paiements datés prouvés uniquement, annulées exclues) PLUS les remboursements d'avoirs datés en négatif
  * (nouveauté main) : une facture impayée/annulée/brouillon ne crée alors ni cotisations
  * ni CA de seuils.
  *

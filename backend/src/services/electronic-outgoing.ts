@@ -185,7 +185,7 @@ export async function prepareElectronicInvoice(
 
   const row = (await query(
     `select q.*,c.name client_name,c.email client_email,c.address client_address,o.name company_name,
-            o.siren,o.siret,o.address,o.postal_code,o.city,a.vat_rate activity_vat_rate
+            o.siren,o.siret,o.address,o.postal_code,o.city,a.vat_rate activity_vat_rate,coalesce((select sum(p.amount) from invoice_payments p where p.quote_id=q.id),0) collected_total
        from quotes q
        left join clients c on c.id=q.client_id
        join organizations o on o.id=q.organization_id
@@ -209,7 +209,7 @@ export async function prepareElectronicInvoice(
     throw new ElectronicOutgoingError('EINVOICE_VAT_RATE_MISSING', 'Taux de TVA absent alors qu’une TVA est facturée : confirmez le régime TVA avant l’émission électronique.', 422);
   }
   const vatRate = Number(vatRateRaw ?? 0);
-  const prepaidAmount = Math.min(Math.max(0, Number(row.amount_paid || 0)), Math.max(0, Number(row.total_ttc || 0)));
+  const prepaidAmount = Math.min(Math.max(0, Number(row.collected_total || 0)), Math.max(0, Number(row.total_ttc || 0)));
   const doc: EinvoiceDocument = {
     number: String(row.number),
     issueDate,

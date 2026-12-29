@@ -3,7 +3,8 @@
 // Le rapport est une structure de sections chartables (le frontend la rend avec le module
 // charts.js, représentation au choix de l'utilisateur) et un texte honnête sur les limites.
 import type { SqlExecutor } from './sql-executor.js';
-import { collectedPaymentsCte } from './collected-revenue.js';
+import { collectedPaymentsCte, roundToCent } from './collected-revenue.js';
+import { documentStatusLabelFr } from './statuses.js';
 
 export interface MonthlyReportInput {
   month: string; // AAAA-MM
@@ -128,7 +129,7 @@ export async function monthlyReportData(exec: SqlExecutor, organizationId: strin
        -- la version précédente référençait la ligne externe depuis un agrégat (erreur 42803).
        (select coalesce(sum(g.total_due),0) from (
           select q.id,
-                 greatest(0,q.total_ttc - (case when exists(select 1 from invoice_payments p where p.quote_id=q.id) then coalesce((select sum(p.amount) from invoice_payments p where p.quote_id=q.id),0) else coalesce(q.amount_paid,0) end)) as total_due
+                 greatest(0,q.total_ttc - coalesce((select sum(p.amount) from invoice_payments p where p.quote_id=q.id),0)) as total_due
           from quotes q
           where q.organization_id=$1 and q.document_type='invoice' and q.payment_status<>'paid'
             and q.sent_at is not null and coalesce(q.due_at,q.created_at)::date<current_date
@@ -159,20 +160,21 @@ export async function monthlyReportData(exec: SqlExecutor, organizationId: strin
     [organizationId, start.toISOString(), end.toISOString()],
   )).rows;
   const labels: Record<string, string> = { unpaid: 'Non payées', partially_paid: 'Partiellement payées', paid: 'Payées' };
+  const labelFr = (v: unknown) => labels[String(v)] || documentStatusLabelFr(String(v ?? ''));
   return buildMonthlyReport({
     month,
-    caInvoicedTtc: Number(agg.caInvoicedTtc || 0),
-    caCollectedTtc: Number(agg.caCollectedTtc || 0),
-    expensesTtc: Number(agg.expensesTtc || 0),
+    caInvoicedTtc: roundToCent(agg.caInvoicedTtc),
+    caCollectedTtc: roundToCent(agg.caCollectedTtc),
+    expensesTtc: roundToCent(agg.expensesTtc),
     vatCollectedTtc: 0,
     vatDeductibleTtc: 0,
     quotesSentCount: Number(agg.quotesSentCount || 0),
     quotesAcceptedCount: Number(agg.quotesAcceptedCount || 0),
     overdueCount: Number(agg.overdueCount || 0),
-    overdueTotalTtc: Number(agg.overdueTotalTtc || 0),
+    overdueTotalTtc: roundToCent(agg.overdueTotalTtc),
     appointmentsCount: Number(agg.appointmentsCount || 0),
-    topClients: topClients.map((c: any) => ({ name: String(c.name || ''), totalTtc: Number(c.totalTtc || 0) })),
-    series: series.map((s: any) => ({ label: String(s.label), invoicedTtc: Number(s.invoicedTtc || 0), collectedTtc: Number(s.collectedTtc || 0) })),
-    paymentStatusBreakdown: breakdown.map((b: any) => ({ label: labels[String(b.label)] || String(b.label), count: Number(b.count || 0), totalTtc: Number(b.totalTtc || 0) })),
+    topClients: topClients.map((c: any) => ({ name: String(c.name || ''), totalTtc: roundToCent(c.totalTtc) })),
+    series: series.map((s: any) => ({ label: String(s.label), invoicedTtc: roundToCent(s.invoicedTtc), collectedTtc: roundToCent(s.collectedTtc) })),
+    paymentStatusBreakdown: breakdown.map((b: any) => ({ label: labelFr(b.label), count: Number(b.count || 0), totalTtc: roundToCent(b.totalTtc) })),
   });
 }

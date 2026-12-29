@@ -61,13 +61,13 @@ export async function confirmDelete(message,action,done='Supprimé',{title='Conf
  * blob: (autorisé par la CSP). Plus jamais d'onglet « about:blank » : l'ancien motif
  * window.open('') + assignation différée laissait une page blanche dès que la popup était
  * bloquée ou lente, notamment sur mobile. « Ouvrir dans un onglet » reste disponible. */
-export function showPdfViewer(blob,title){
+export function showPdfViewer(blob,title,notice=''){
   const url=URL.createObjectURL(blob);
   const root=document.createElement('div');
   root.className='modal-backdrop pdf-viewer-backdrop';
   const isPdf=String(blob.type||'')==='application/pdf';
   const safeTitle=e(String(title||'Document'));
-  root.innerHTML=`<section class="modal glass pdf-viewer" role="dialog" aria-modal="true" aria-label="${safeTitle}"><header class="pdf-viewer-head"><b class="pdf-viewer-title">${safeTitle}</b><div class="button-row"><a class="btn secondary small" href="${url}" target="_blank" rel="noopener">Ouvrir dans un onglet</a><a class="btn primary small" href="${url}" download="${safeTitle.replace(/[^\w.\-]+/g,'_')}">Télécharger</a><button type="button" class="icon-btn" data-pdf-close aria-label="Fermer">×</button></div></header><div class="pdf-viewer-body">${isPdf?`<embed src="${url}" type="application/pdf">`:`<img class="pdf-viewer-image" src="${url}" alt="${safeTitle}">`}</div></section>`;
+  root.innerHTML=`<section class="modal glass pdf-viewer" role="dialog" aria-modal="true" aria-label="${safeTitle}"><header class="pdf-viewer-head"><b class="pdf-viewer-title">${safeTitle}</b><div class="button-row"><a class="btn secondary small" href="${url}" target="_blank" rel="noopener">Ouvrir dans un onglet</a><a class="btn primary small" href="${url}" download="${safeTitle.replace(/[^\w.\-]+/g,'_')}">Télécharger</a><button type="button" class="icon-btn" data-pdf-close aria-label="Fermer">×</button></div></header>${notice?`<p class="notice warn-notice" data-template-fallback>${e(notice)}</p>`:''}<div class="pdf-viewer-body">${isPdf?`<embed src="${url}" type="application/pdf">`:`<img class="pdf-viewer-image" src="${url}" alt="${safeTitle}">`}</div></section>`;
   document.body.append(root);
   const close=()=>{document.removeEventListener('keydown',onKey);root.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)};
   const onKey=ev=>{if(ev.key==='Escape')close()};
@@ -81,9 +81,15 @@ async function fetchAndOpen(url,mode,fallbackName,extraHeaders={}){
     const res=await api.authFetch(url.replace(api.baseUrl,''),{headers:extraHeaders});
     if(!res.ok){let msg='Le document n\u2019a pas pu \u00eatre ouvert.';try{msg=(await res.json()).message||msg}catch{}throw new Error(msg)}
     const blob=await res.blob(),name=(res.headers.get('content-disposition')||'').match(/filename="?([^";]+)/)?.[1]||fallbackName;
+    // Lot 4 — fallback natif explicite : si le modèle DOCX/ODT personnalisé n'a pas
+    // pu être converti (LibreOffice absent/en échec), le PDF servi est le rendu natif
+    // Aurion et l'utilisateur en est averti, jamais laissé croire le modèle appliqué.
+    const templateStatus=res.headers.get('x-aurion-template-status')||'';
+    const fallbackNotice=templateStatus==='custom-native-fallback'?'Aperçu de substitution : votre modèle personnalisé n’a pas pu être converti en PDF (LibreOffice indisponible ou conversion en échec). Ce document utilise la mise en page native Aurion — votre modèle n’est pas appliqué à ce PDF.':'';
     // 15.4.67 — aperçu des PDF dans la visionneuse intégrée d'Aurion (aucune popup, aucun
     // about:blank) ; les autres types d'aperçu passent par un onglet direct vers l'URL blob.
-    if(mode==='view'&&blob.type==='application/pdf'){showPdfViewer(blob,name);return}
+    if(fallbackNotice)toast(fallbackNotice,'error');
+    if(mode==='view'&&blob.type==='application/pdf'){showPdfViewer(blob,name,fallbackNotice);return}
     const obj=URL.createObjectURL(blob);
     if(mode==='view'){window.open(obj,'_blank','noopener');setTimeout(()=>URL.revokeObjectURL(obj),120000)}
     else{const a=document.createElement('a');a.href=obj;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(obj),10000);toast(`${name} t\u00e9l\u00e9charg\u00e9`,'success')}

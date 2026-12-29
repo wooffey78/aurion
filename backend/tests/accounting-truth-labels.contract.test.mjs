@@ -13,9 +13,8 @@ test('les indicateurs comptables affichent leur base de trésorerie réelle', ()
   assert.match(ui, /Factures encaissées/);
   assert.match(ui, /Kilométrage sur factures/);
   assert.match(ui, /Dépenses et coûts directs HT/);
-  // 15.4.65+ — « Factures encaissées » croise paiements détaillés et factures payées sans
-  // ligne de paiement (UNION) : le contrat suit la requête réelle.
-  assert.match(business, /count\(distinct quote_id\)::int n from \(/);
+  // Lot 1 — « Factures encaissées » : paiements datés prouvés uniquement.
+  assert.match(business, /count\(distinct q\.id\)::int n/);
   assert.match(business, /from invoice_payments p join quotes q on q\.id=p\.quote_id/);
 });
 

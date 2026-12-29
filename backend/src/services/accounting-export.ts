@@ -19,12 +19,12 @@ const esc = (v: unknown) => String(v ?? '').replace(/[\r\n\t]/g, ' ').slice(0, 2
 export interface FecOptions { orgId: string; activityId: string | null; year: number; siren: string }
 
 /** Journal des recettes (encaissements réels — comptabilité de trésorerie micro).
- * Source unique collectedPaymentsCte : paiements détaillés ∪ factures payées sans ligne,
+ * Source unique collectedPaymentsCte : paiements datés prouvés uniquement,
  * factures uniquement, annulées exclues (avant : paiements seuls, devis/annulées inclus). */
 export async function revenueJournal(orgId: string, activityId: string | null, year: number) {
   const rows = (await query(
-    // Encaissements = source unique lot 2 (paiements détaillés ∪ factures payées sans
-    // ligne, factures uniquement, annulées exclues) ; remboursements d'avoirs de main
+    // Encaissements = paiements datés prouvés uniquement (legacy sans ligne exclu
+    // et signalé en comptabilité) ; remboursements d'avoirs de main
     // conservés en lignes négatives datées au remboursement.
     `with ${collectedPaymentsCte({ org: '$1', activity: '$2', activityNullable: true })},
      cash_rows as (

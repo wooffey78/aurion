@@ -19,6 +19,19 @@ export interface CategoryProposal {
   note: string;
   source: string;
   proposedAt: string;
+  /** Date d'effet de la règle de code appliquée (règle versionnée), null si la règle
+   * n'est pas datée ou si la proposition retombe sur le niveau section. */
+  effectiveFrom: string | null;
+}
+
+/** Règle de code APE/NAF. `effectiveFrom` (AAAA-MM-JJ) versionne la règle : elle ne
+ * s'applique qu'à compter de cette date, jamais avant (aucune détection anticipée) ;
+ * avant la date d'effet, la proposition retombe sur la règle générique de section,
+ * comme pour un code sans règle précise, et la catégorie reste corrigeable manuellement. */
+interface CodeRule {
+  category: MicroCategoryCode;
+  note: string;
+  effectiveFrom?: string;
 }
 
 /** Section NAF → catégorie dominante (proposition de niveau section, jamais automatique). */
@@ -47,7 +60,7 @@ const SECTION_RULES: Record<string, { category: MicroCategoryCode; note: string 
 };
 
 /** Précisions par code NAF les plus courants (proposition de niveau code, plus fiable). */
-const CODE_RULES: Record<string, { category: MicroCategoryCode; note: string }> = {
+const CODE_RULES: Record<string, CodeRule> = {
   '62.01': { category: 'services_bnc', note: 'Programmation et conseil informatique : prestation libérale non réglementée (BNC).' },
   '62.02': { category: 'services_bnc', note: 'Conseil en systèmes et logiciels : prestation libérale non réglementée (BNC).' },
   '62.03': { category: 'services_bnc', note: 'Gestion d’infrastructures informatiques : prestation libérale non réglementée (BNC).' },
@@ -69,6 +82,13 @@ const CODE_RULES: Record<string, { category: MicroCategoryCode; note: string }> 
   '86.90': { category: 'services_bnc_cipav', note: 'Autres activités de santé libérales (infirmiers, kinés…) : professions réglementées (CIPAV) — à confirmer.' },
   '90.03': { category: 'services_bnc', note: 'Activités artistiques indépendantes : prestation libérale (BNC) — à confirmer (Maison des artistes/URSSAF).' },
   '94.12': { category: 'services_bnc', note: 'Activités des associations : hors micro-entrepreneur — à confirmer.' },
+  // NAF 2025 (vérifié Sirene le 22 décembre 2026) : 95.10Y « Réparation et entretien
+  // d'ordinateurs et d'équipements de communication » remplace 95.11/95.12 au
+  // 1er janvier 2027. Règle versionnée : aucune application avant le 2027-01-01.
+  // Aucun indice de profil métier n'est ajouté pour ce code fusionné : le choix
+  // smartphone/ordinateur reste guidé par le nom et la description de l'activité,
+  // et la catégorie proposée reste corrigeable manuellement.
+  '95.10': { category: 'services_bic', effectiveFrom: '2027-01-01', note: 'Réparation et entretien d’ordinateurs et d’équipements de communication (NAF 2025, à compter du 1er janvier 2027) : prestation artisanale (BIC services) — à confirmer, correction manuelle possible.' },
   '95.11': { category: 'services_bic', note: 'Réparation d’ordinateurs : prestation artisanale (BIC services).' },
   '95.12': { category: 'services_bic', note: 'Réparation d’équipements : prestation artisanale (BIC services).' },
   '95.21': { category: 'services_bic', note: 'Réparation d’appareils électroménagers : prestation artisanale (BIC services).' },
@@ -228,7 +248,16 @@ export function proposeCategoryFromNaf(nafCode: unknown, atISO = new Date().toIS
   const normalizedCode = raw.match(/^(\d{2})\.\d{2}/)?.[0] || (raw.match(/^\d{2}/)?.[0] ? `${raw.slice(0, 2)}.00` : '');
   const section = /^[A-Z]$/.test(raw) ? raw : DIVISION_TO_SECTION[raw.slice(0, 2)] || '';
   if (!/^[A-U]$/.test(section)) return null;
-  const codeRule = normalizedCode && normalizedCode !== '00' ? CODE_RULES[normalizedCode] : undefined;
+  // Date de proposition (AAAA-MM-JJ) : une date illisible ne déclenche jamais une
+  // règle datée (échec fermé, aucune application anticipée).
+  const proposedAt = /^\d{4}-\d{2}-\d{2}/.test(String(atISO ?? '')) ? String(atISO).slice(0, 10) : '';
+  const candidate = normalizedCode && normalizedCode !== '00' ? CODE_RULES[normalizedCode] : undefined;
+  // Règle versionnée : applicable uniquement à compter de son effectiveFrom
+  // (comparaison lexicale de dates ISO). Avant cette date, repli sur la règle
+  // générique de section, sans le libellé ni la précision du nouveau code.
+  const codeRule = candidate && (!candidate.effectiveFrom || (proposedAt !== '' && proposedAt >= candidate.effectiveFrom))
+    ? candidate
+    : undefined;
   const rule = codeRule || SECTION_RULES[section];
   if (!rule) return null;
   return {
@@ -239,7 +268,8 @@ export function proposeCategoryFromNaf(nafCode: unknown, atISO = new Date().toIS
     confidence: codeRule ? 'code-level' : 'section-level',
     note: rule.note,
     source: PROPOSAL_SOURCE,
-    proposedAt: atISO.slice(0, 10),
+    proposedAt: proposedAt || String(atISO ?? '').slice(0, 10),
+    effectiveFrom: codeRule?.effectiveFrom ?? null,
   };
 }
 
