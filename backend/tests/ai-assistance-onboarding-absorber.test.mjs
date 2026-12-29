@@ -14,7 +14,7 @@ test('l’import d’une entreprise existante se trouve dans les paramètres (sa
   assert.match(settings,/settings-data-import/);
   assert.match(settings,/renderDataImport/);
   assert.match(component,/api\.previewDataImport\(files\)/);
-  assert.match(component,/api\.commitDataImport\(records\)/);
+  assert.match(component,/api\.commitDataImport\(records,\{schemaVersion:/); // lot 4 : schéma + confirmation d'écrasement + sauvegarde
   assert.match(component,/askConfirm/);
   assert.doesNotMatch(component,/data-import-ai-consent|useAI|analyse IA/i);
 });
@@ -27,7 +27,8 @@ test('les données sont prévisualisées et modifiables, puis importées après 
   assert.match(component,/Confirmer l’import des données/);
   assert.match(route,/app.post\('\/data-import\/preview'/);
   assert.match(route,/app.post\('\/data-import\/commit'/);
-  assert.match(route,/savepoint absorption_item_/);
+  assert.doesNotMatch(route,/savepoint absorption_item_/); // lot 4 : transaction atomique, aucun import partiel
+  assert.match(route,/Import annulé, aucune fiche modifiée/);
   assert.match(route,/deterministicImportCandidates\(sources\)/);
 });
 
