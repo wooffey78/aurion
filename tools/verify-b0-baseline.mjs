@@ -143,6 +143,14 @@ async function main() {
   ].join('\n');
   writeFileSync(path.join(artifactDir, 'validation-b0.txt'), report, 'utf8');
   console.log(report);
+  // Lot 5 — rendre la cause lisible dans les annotations GitHub Actions
+  // (les logs complets exigent une connexion admin) : une annotation par échec.
+  if (process.env.GITHUB_ACTIONS === 'true') {
+    const esc = v => String(v).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+    for (const item of summaries.filter(x => x.startsWith('ÉCHEC'))) console.log('::error title=Validation B0::' + esc(item));
+    for (const name of smokeFailures) console.log('::error title=Échec smoke::' + esc(name));
+    for (const name of fullFailures) console.log('::error title=Échec régression complète::' + esc(name));
+  }
   process.exitCode = findings.length ? 1 : 0;
 }
 
