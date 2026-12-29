@@ -187,9 +187,62 @@ const activityCreateInputSchema = z.object({
   mediatorInfo: z.string().max(4000).nullable().optional(),
   legalNotes: z.string().max(8000).nullable().optional(),
   quoteValidityDays: numericInput,
+  // Lot 5 (point 6) : e-mail PUBLIC de l'activité, distinct de l'e-mail de
+  // connexion et de l'adresse SMTP ; stocké dans site_channels.contact_email.
+  publicEmail: z.string().trim().max(254).nullable().optional(),
 }).passthrough();
 const activityPatchInputSchema = activityCreateInputSchema.partial();
 const activityParamsSchema = z.object({ id: z.string().uuid() });
+// Lot 5 (point 6) — validation et persistance de l'e-mail public par activité.
+// Aucune migration : site_channels.contact_email existe déjà (migration 127).
+// L'écriture est scopée organisation + activité ; une valeur vide explicite
+// efface l'adresse publique (null), l'absence du champ ne touche à rien.
+export const PUBLIC_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+export function normalizePublicEmail(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined;
+  const email = String(value ?? '').trim().toLowerCase();
+  if (!email) return null;
+  if (email.length > 254 || !PUBLIC_EMAIL_RE.test(email)) throw new AurionError('INVALID_INPUT', "L'adresse e-mail publique de l'activité est invalide.");
+  return email;
+}
+async function saveActivityPublicEmail(org: string, activityId: string, value: unknown) {
+  // undefined = champ absent : ne rien toucher. null = effacement explicite
+  // (chaîne vide envoyée) : ne mettre à jour que le canal EXISTANT de cette
+  // activité, sans jamais créer de canal fantôme actif sans e-mail.
+  const email = normalizePublicEmail(value);
+  if (email === undefined) return;
+  const a = (await query('select code,name from activities where id=$1 and organization_id=$2', [activityId, org])).rows[0];
+  if (!a) return;
+  // Recherche par (organization_id, activity_id) : une mise à jour d'e-mail ne
+  // réaffecte jamais un canal d'une autre activité (collision de code).
+  const existing = (await query('select id from site_channels where organization_id=$1 and activity_id=$2 order by active desc,updated_at desc limit 1', [org, activityId])).rows[0];
+  if (existing) {
+    await query('update site_channels set contact_email=$1,updated_at=now() where id=$2 and organization_id=$3 and activity_id=$4', [email, existing.id, org, activityId]);
+    return;
+  }
+  if (email === null) return; // effacement sans canal existant : rien à créer
+  // Création : code NOT NULL unique par organisation. On tente le code de
+  // l'activité, puis des variantes suffixées par l'id d'activité, en
+  // « on conflict do nothing » : un canal existant (autre activité) n'est
+  // jamais volé ni réaffecté.
+  const base = (String(a.code || '').trim() || 'activity').slice(0, 40);
+  const suffix = String(activityId).replace(/-/g, '');
+  const candidates = [base, `${base.slice(0, 31)}-${suffix.slice(0, 8)}`, `${base.slice(0, 27)}-${suffix.slice(0, 12)}`, `activity-${suffix.slice(0, 31)}`];
+  for (const code of [...new Set(candidates)]) {
+    const inserted = await query(`insert into site_channels(organization_id,activity_id,code,label,contact_email,active)
+      values($1,$2,$3,$4,$5,true)
+      on conflict(organization_id,code) do nothing
+      returning id`, [org, activityId, code.slice(0, 40), String(a.name || 'Activité').slice(0, 120), email]);
+    if (inserted.rows[0]) return;
+    // Conflit de code : si un canal de CETTE activité vient d'apparaître
+    // (création concurrente), le mettre à jour ; sinon essayer le code suivant.
+    const raced = (await query('select id from site_channels where organization_id=$1 and activity_id=$2 order by active desc,updated_at desc limit 1', [org, activityId])).rows[0];
+    if (raced) {
+      await query('update site_channels set contact_email=$1,updated_at=now() where id=$2 and organization_id=$3 and activity_id=$4', [email, raced.id, org, activityId]);
+      return;
+    }
+  }
+}
 const interventionCreateInputSchema = z.object({
   activityId: optionalUuid,
   name: z.string().trim().min(1).max(240),
@@ -763,7 +816,7 @@ async function saveActivityProfileOverride(org:string,activityId:string,profileC
 
 export async function businessRoutes(app:FastifyInstance){
   app.addHook('preHandler',app.requireAuth);
-  app.get('/activities',async r=>{await syncPrimaryActivityFromOrganization(r.auth!.organizationId);return (await query(`select id,code,name,description,legal_form,cgv_text,active,(logo_key is not null) as has_logo,urssaf_rate,vat_rate,configuration_defined,default_part_coefficient_percent,default_labor_coefficient_percent,payment_terms,insurance_info,mediator_info,legal_notes,quote_validity_days,margin_min_percent,social_regime,vat_regime,fiscal_nature,fiscal_nature_confirmed_at,social_auto_detected,vat_auto_detected,(select profile_code from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_code,(select origin from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_origin,(select chosen_at from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_chosen_at,(select chosen_from_proposal from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_chosen_from,coalesce((select json_agg(json_build_object('name',ac.name,'rate',ac.rate,'basis',ac.basis,'mandatory',ac.mandatory,'variable',ac.variable,'source',ac.source) order by ac.position,ac.name) from activity_contributions ac where ac.activity_id=activities.id),'[]'::json) contributions from activities where organization_id=$1 order by active desc,name`,[r.auth!.organizationId])).rows});
+  app.get('/activities',async r=>{await syncPrimaryActivityFromOrganization(r.auth!.organizationId);return (await query(`select id,code,name,description,legal_form,cgv_text,active,(logo_key is not null) as has_logo,(select sc.contact_email from site_channels sc where sc.activity_id=activities.id and sc.organization_id=$1 order by sc.active desc,sc.updated_at desc limit 1) as public_email,urssaf_rate,vat_rate,configuration_defined,default_part_coefficient_percent,default_labor_coefficient_percent,payment_terms,insurance_info,mediator_info,legal_notes,quote_validity_days,margin_min_percent,social_regime,vat_regime,fiscal_nature,fiscal_nature_confirmed_at,social_auto_detected,vat_auto_detected,(select profile_code from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_code,(select origin from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_origin,(select chosen_at from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_chosen_at,(select chosen_from_proposal from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_chosen_from,coalesce((select json_agg(json_build_object('name',ac.name,'rate',ac.rate,'basis',ac.basis,'mandatory',ac.mandatory,'variable',ac.variable,'source',ac.source) order by ac.position,ac.name) from activity_contributions ac where ac.activity_id=activities.id),'[]'::json) contributions from activities where organization_id=$1 order by active desc,name`,[r.auth!.organizationId])).rows});
   app.get('/profiles',async()=>listProfiles());
   // Prompt 02 — versionnage du catalogue : version en vigueur (code + table 104), provenance
   // et date d'effet, historique des versions connues. Les clients existants ignorent ces
@@ -974,6 +1027,7 @@ export async function businessRoutes(app:FastifyInstance){
       laborCoefficient=optionalNumber(b.defaultLaborCoefficientPercent,'Coefficient main-d’œuvre',0,1e6)??0;
       quoteValidityDays=optionalNumber(b.quoteValidityDays,'Validité du devis',1,365)??30;
     }catch{return reply.code(400).send({error:'INVALID_INPUT',message:'Les taux et coefficients de l’activité sont invalides.'})}
+    try{normalizePublicEmail(b.publicEmail)}catch(e:any){return reply.code(400).send({error:'INVALID_INPUT',message:e.message})}
     const id=crypto.randomUUID();
     const code=(b.code||b.name).trim().toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||`activity-${Date.now()}`;
     try{
@@ -993,6 +1047,7 @@ export async function businessRoutes(app:FastifyInstance){
       // casse/accents), compté réellement, et les montants sont renvoyés à l'interface.
       const seeded=await seedCatalogFromProfile(r.auth!.organizationId,id,profile,{detectFromHistory:false});
       await saveLegalFields(id,r.auth!.organizationId,{...b,quoteValidityDays});
+      await saveActivityPublicEmail(r.auth!.organizationId,id,b.publicEmail);
       return reply.code(201).send({id,profile,catalogSeeded:seeded.added,catalogTotals:seeded.totals});
     }catch(e:any){
       if(e?.code==='23505')return reply.code(409).send({error:'INVALID_INPUT'});
@@ -1015,14 +1070,21 @@ export async function businessRoutes(app:FastifyInstance){
     return {added:outcome.added,alreadyPresent:outcome.alreadyPresent,totals:outcome.totals,profile:profile.code};
   });
   app.patch('/activities/:id',async(r,reply)=>{
+    const params=activityParamsSchema.safeParse(r.params);
+    if(!params.success)return reply.code(400).send({error:'INVALID_INPUT'});
+    const id=params.data.id;
+    // Propriété d'abord : une activité d'autrui (ou inexistante) répond 404
+    // avant toute validation du corps (publicEmail, forme juridique…), pour
+    // ne pas révéler d'information sur une activité hors organisation.
+    const owned=await query('select id from activities where id=$1 and organization_id=$2',[id,r.auth!.organizationId]);
+    if(!owned.rowCount)return reply.code(404).send({error:'NOT_FOUND'});
     const parsed=activityPatchInputSchema.safeParse(r.body||{});
     if(!parsed.success)return reply.code(400).send({error:'INVALID_INPUT'});
     // Bloc 7 : la forme juridique attachée à l'activité de l'entrepreneur reste une entreprise individuelle.
     const activityLegalForm=String((parsed.data as any).legalForm||'').trim();
     if(activityLegalForm&&!isOwnerLegalFormAllowed(activityLegalForm))return reply.code(422).send({error:'LEGAL_FORM_OUT_OF_SCOPE',message:OWNER_LEGAL_FORM_REFUSAL});
-    const params=activityParamsSchema.safeParse(r.params);
-    if(!params.success)return reply.code(400).send({error:'INVALID_INPUT'});
-    const b:any=parsed.data,id=params.data.id;
+    const b:any=parsed.data;
+    try{normalizePublicEmail(b.publicEmail)}catch(e:any){return reply.code(400).send({error:'INVALID_INPUT',message:e.message})}
     let urssafRate:any=null,vatRate:number|null=null,marginMinPercent:number|null=null,partCoefficient:number|null=null,laborCoefficient:number|null=null;
     try{
       urssafRate=b.urssafRate===undefined||b.urssafRate===''?null:optionalNumber(b.urssafRate,'Cotisations',0,99.99);
@@ -1060,8 +1122,10 @@ export async function businessRoutes(app:FastifyInstance){
       x.rows[0].urssaf_rate=socialRate;x.rows[0].vat_rate=vatRateDetected;if(!x.rows[0].cgv_text)x.rows[0].cgv_text=cgv;x.rows[0].contributions=(socialDetected||vatDetected)?detected.contributions:[];
     }
     await saveLegalFields(id,r.auth!.organizationId,b);
+    await saveActivityPublicEmail(r.auth!.organizationId,id,b.publicEmail);
     const {logo_key:_logoKey,...activityOut}=x.rows[0];
-    return {...activityOut,has_logo:Boolean(_logoKey)};
+    const publicEmail=(await query('select contact_email from site_channels where activity_id=$1 and organization_id=$2 order by active desc,updated_at desc limit 1',[id,r.auth!.organizationId])).rows[0]?.contact_email??null;
+    return {...activityOut,has_logo:Boolean(_logoKey),public_email:publicEmail};
   });
 
   app.get('/clients',async r=>{

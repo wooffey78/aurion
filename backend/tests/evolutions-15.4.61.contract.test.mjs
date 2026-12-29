@@ -111,13 +111,14 @@ test('9 — comptabilité : legacy sans ligne signalé, jamais compté en encais
   assert.match(syncjs, /'x-aurion-activity-id':activityId/);
 });
 
-test('10 — Chantiers à nouveau masqué selon le métier + Stripe/Tiime et mentions légales sur toutes les pages', () => {
+test('10 — Chantiers à nouveau masqué selon le métier + mentions légales sur toutes les pages (badges Stripe/Tiime retirés au lot 5, point 12 : aucun état d’intégration non prouvé)', () => {
   const nav = read('assets/js/core/navigation.js');
   assert.match(nav, /if\(features&&features\.features&&features\.features\.chantiers===false\)hidden\.add\('chantiers'\);/);
   // Pied de page global, hors du conteneur remplacé par l'application → visible sur toutes les pages.
   assert.match(index, /<footer class="app-footer" role="contentinfo">/);
-  assert.match(index, /Facturation électronique&nbsp;:<\/span><a href="https:\/\/www\.tiime\.fr"[^>]*>Tiime<\/a>/);
-  assert.match(index, /Paiements sécurisés&nbsp;:<\/span><a href="https:\/\/stripe\.com"[^>]*>Stripe<\/a>/);
+  assert.doesNotMatch(index, /tiime\.fr/);
+  assert.doesNotMatch(index, /stripe\.com/);
+  assert.match(index, /état visible dans Paramètres, selon vos connexions/);
   assert.match(index, /href="#\/legal"/);
   assert.match(css, /\.app-footer\{margin-top:auto/);
 });
