@@ -178,6 +178,9 @@ const activityCreateInputSchema = z.object({
   defaultLaborCoefficientPercent: numericInput,
   profileCode: z.string().max(120).nullable().optional(),
   autoFiscalDetect: z.boolean().optional(),
+  // Lot 3 (point 5) : nature d'activité BIC/BNC choisie/confirmée par l'utilisateur.
+  fiscalNature: z.enum(['vente_bic','services_bic','services_bnc','services_bnc_cipav','specific']).nullable().optional(),
+  fiscalNatureConfirmed: z.boolean().optional(),
   active: z.boolean().optional(),
   paymentTerms: z.string().max(4000).nullable().optional(),
   insuranceInfo: z.string().max(4000).nullable().optional(),
@@ -760,7 +763,7 @@ async function saveActivityProfileOverride(org:string,activityId:string,profileC
 
 export async function businessRoutes(app:FastifyInstance){
   app.addHook('preHandler',app.requireAuth);
-  app.get('/activities',async r=>{await syncPrimaryActivityFromOrganization(r.auth!.organizationId);return (await query(`select id,code,name,description,legal_form,cgv_text,active,(logo_key is not null) as has_logo,urssaf_rate,vat_rate,configuration_defined,default_part_coefficient_percent,default_labor_coefficient_percent,payment_terms,insurance_info,mediator_info,legal_notes,quote_validity_days,margin_min_percent,social_regime,vat_regime,social_auto_detected,vat_auto_detected,(select profile_code from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_code,(select origin from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_origin,(select chosen_at from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_chosen_at,(select chosen_from_proposal from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_chosen_from,coalesce((select json_agg(json_build_object('name',ac.name,'rate',ac.rate,'basis',ac.basis,'mandatory',ac.mandatory,'variable',ac.variable,'source',ac.source) order by ac.position,ac.name) from activity_contributions ac where ac.activity_id=activities.id),'[]'::json) contributions from activities where organization_id=$1 order by active desc,name`,[r.auth!.organizationId])).rows});
+  app.get('/activities',async r=>{await syncPrimaryActivityFromOrganization(r.auth!.organizationId);return (await query(`select id,code,name,description,legal_form,cgv_text,active,(logo_key is not null) as has_logo,urssaf_rate,vat_rate,configuration_defined,default_part_coefficient_percent,default_labor_coefficient_percent,payment_terms,insurance_info,mediator_info,legal_notes,quote_validity_days,margin_min_percent,social_regime,vat_regime,fiscal_nature,fiscal_nature_confirmed_at,social_auto_detected,vat_auto_detected,(select profile_code from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_code,(select origin from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_origin,(select chosen_at from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_chosen_at,(select chosen_from_proposal from activity_profile_overrides o where o.activity_id=activities.id and exists(select 1 from activities own where own.id=o.activity_id and own.organization_id=$1)) profile_chosen_from,coalesce((select json_agg(json_build_object('name',ac.name,'rate',ac.rate,'basis',ac.basis,'mandatory',ac.mandatory,'variable',ac.variable,'source',ac.source) order by ac.position,ac.name) from activity_contributions ac where ac.activity_id=activities.id),'[]'::json) contributions from activities where organization_id=$1 order by active desc,name`,[r.auth!.organizationId])).rows});
   app.get('/profiles',async()=>listProfiles());
   // Prompt 02 — versionnage du catalogue : version en vigueur (code + table 104), provenance
   // et date d'effet, historique des versions connues. Les clients existants ignorent ces
@@ -974,13 +977,15 @@ export async function businessRoutes(app:FastifyInstance){
     const id=crypto.randomUUID();
     const code=(b.code||b.name).trim().toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||`activity-${Date.now()}`;
     try{
-      await query('insert into activities(id,organization_id,code,name,description,legal_form,cgv_text,urssaf_rate,vat_rate,margin_min_percent,default_part_coefficient_percent,default_labor_coefficient_percent) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',[id,r.auth!.organizationId,code,b.name.trim(),b.description||null,b.legalForm||null,b.cgvText||null,b.urssafRate===''?null:urssafRate,vatRate,marginMinPercent,partCoefficient,laborCoefficient]);
+      await query('insert into activities(id,organization_id,code,name,description,legal_form,cgv_text,urssaf_rate,vat_rate,margin_min_percent,default_part_coefficient_percent,default_labor_coefficient_percent,fiscal_nature,fiscal_nature_confirmed_at) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,case when $14::boolean then now() else null end)',[id,r.auth!.organizationId,code,b.name.trim(),b.description||null,b.legalForm||null,b.cgvText||null,b.urssafRate===''?null:urssafRate,vatRate,marginMinPercent,partCoefficient,laborCoefficient,b.fiscalNature||null,b.fiscalNatureConfirmed===true&&Boolean(b.fiscalNature)]);
       if(b.profileCode&&PROFILE_CODES.includes(b.profileCode))await saveActivityProfileOverride(r.auth!.organizationId,id,b.profileCode);
       const profile=profileFor(b.name.trim(),b.description||'',b.profileCode);
       const detected=detectFiscalSettings(String(b.legalForm||''),profile.code,b.name.trim(),b.description||'',{annualRevenueHt:b.annualRevenueHt??null,vatRegime:b.vatRegime??null,nafCode:b.nafCode??null});
-      if(b.legalForm&&b.autoFiscalDetect!==false){
-        await query('update activities set urssaf_rate=$1,vat_rate=coalesce($2,vat_rate),social_regime=$3,vat_regime=$4,social_auto_detected=true,vat_auto_detected=true where id=$5 and organization_id=$6',[detected.socialRate,detected.vatRate,detected.socialRegime,detected.vatRegime,id,r.auth!.organizationId]);
-        await saveContributionPresets(r.auth!.organizationId,id,detected.contributions);
+      // Lot 3 (point 5) : détection seulement sur demande explicite, jamais si la
+      // nature BIC/BNC est confirmée par l'utilisateur, et sans écraser un taux fourni.
+      if(b.legalForm&&b.autoFiscalDetect===true&&b.fiscalNatureConfirmed!==true){
+        await query('update activities set urssaf_rate=case when $7::boolean then urssaf_rate else $1 end,vat_rate=case when $8::boolean then vat_rate else coalesce($2,vat_rate) end,social_regime=$3,vat_regime=$4,social_auto_detected=true,vat_auto_detected=true where id=$5 and organization_id=$6',[detected.socialRate,detected.vatRate,detected.socialRegime,detected.vatRegime,id,r.auth!.organizationId,b.urssafRate!==undefined&&b.urssafRate!=='',b.vatRate!==undefined&&b.vatRate!=='']);
+        if(b.urssafRate===undefined||b.urssafRate==='')await saveContributionPresets(r.auth!.organizationId,id,detected.contributions);
       }
       const defaultCgv=defaultCgvFor(profile.code,profile.title,String(b.legalForm||''));
       await query('update activities set cgv_text=coalesce(cgv_text,$1) where id=$2 and organization_id=$3',[defaultCgv,id,r.auth!.organizationId]);
@@ -1036,9 +1041,12 @@ export async function businessRoutes(app:FastifyInstance){
     // par POST /activities/:id/profile-choice (action dédiée et journalisée).
     if(b.profileCode&&PROFILE_CODES.includes(b.profileCode))await saveActivityProfileOverride(r.auth!.organizationId,id,b.profileCode);
     if(b.autoFiscalDetect===false)await query('update activities set social_auto_detected=false,vat_auto_detected=false where id=$1 and organization_id=$2',[id,r.auth!.organizationId]);
+    // Lot 3 (point 5) : nature BIC/BNC confirmée par l'utilisateur, persistée sans
+    // aucun recalcul des taux de cotisations ni de TVA enregistrés.
+    if(b.fiscalNature!==undefined)await query('update activities set fiscal_nature=$1,fiscal_nature_confirmed_at=case when $2::boolean then now() when fiscal_nature is distinct from $1 then null else fiscal_nature_confirmed_at end where id=$3 and organization_id=$4',[b.fiscalNature||null,b.fiscalNatureConfirmed===true&&Boolean(b.fiscalNature),id,r.auth!.organizationId]);
     // Lot 3 — détection fiscale seulement sur demande EXPLICITE ; un PATCH de nom/CGV
     // ne réécrit ni les taux ni les CGV. Une valeur fournie dans ce PATCH gagne toujours.
-    if(b.legalForm&&b.autoFiscalDetect===true){
+    if(b.legalForm&&b.autoFiscalDetect===true&&b.fiscalNatureConfirmed!==true){
       const a=x.rows[0],p=profileFor(a.name,a.description||'',b.profileCode);
       const detected=detectFiscalSettings(String(b.legalForm),p.code,a.name,a.description||'',{annualRevenueHt:b.annualRevenueHt??null,vatRegime:b.vatRegime??null,nafCode:b.nafCode??null});
       const keepManualSocial=b.urssafRate!==undefined;
@@ -2002,7 +2010,9 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     // facture visible seulement après un changement de section) : même politique que le
     // pauseClientTimer de l'enregistrement de document (échec journalisé, émission validée).
     if(converted.clientId&&converted.activityId){try{await resumeClientTimer(org,r.auth!.userId,converted.clientId,converted.activityId)}catch(error){r.log.warn({err:error,documentId:id,clientId:converted.clientId},'client timer resume skipped after conversion')}}
-    const emailStatus=b.sendEmail!==false?await emailDocument(org,id,'invoice',converted.number,converted.clientId):'not_requested';
+    // Lot 3 (point 8) : la conversion ne déclenche jamais d'envoi implicite.
+    // Seul sendEmail===true (action « Envoyer au client » distincte) envoie.
+    const emailStatus=b.sendEmail===true?await emailDocument(org,id,'invoice',converted.number,converted.clientId):'not_requested';
     // 15.4.63 — le compteur temps du client s'arrête DÈS la facturation, que l'e-mail parte,
     // soit mis en file d'attente ou échoue : la prise en charge se termine avec la facture.
     if(converted.clientId){try{await stopClientTimer(org,r.auth!.userId,converted.clientId)}catch(error){r.log.warn({err:error,documentId:id,clientId:converted.clientId},'client timer stop skipped after conversion')}}

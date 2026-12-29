@@ -164,10 +164,10 @@ function stepCompany(slot){
 const QUESTIONS=[['parts','Utilisez-vous des pièces ou fournitures dans vos devis ?'],['stock','Souhaitez-vous suivre vos stocks ?'],['support','Souhaitez-vous afficher les fonctions SAV ?'],['agenda','Souhaitez-vous utiliser l’agenda ?'],['accounting','Souhaitez-vous utiliser la comptabilité, la trésorerie et les notes de frais ?']];
 const ADVANCED_QUESTIONS=[
  ['chantiers','Suivre mes chantiers et leur rentabilité réelle'],
- ['maintenance','Gérer des contrats d’entretien récurrents'],
+ ['maintenance','Gérer des contrats d’entretien récurrents — à venir (aucun écran pour le moment)'],
  ['warranty','Suivre les garanties et le SAV'],
  ['time','Mesurer le temps passé par intervention'],
- ['device','Suivre les appareils ou véhicules de mes clients'],
+ ['device','Suivre les appareils ou véhicules de mes clients — à venir (aucun écran pour le moment)'],
  ['portal','Proposer un portail client (acceptation de devis en ligne)'],
  ['einvoice','Préparer la facturation électronique'],
  ['forecast','Activer l’horizon de facturation prévisionnel'],
@@ -181,7 +181,7 @@ function stepActivity(slot){
     <label class="field" for="ob-secondary"><span>Activités secondaires ou complémentaires</span><textarea id="ob-secondary" name="ob-secondary" rows="3" maxlength="600" aria-describedby="ob-secondary-help">${esc(c.configuration_data?.secondary_activities||'')}</textarea><small class="help" id="ob-secondary-help">Facultatif — une par ligne (ex. vente d’accessoires) ; elles affinent les propositions de métier.</small></label>
     <fieldset class="ob-modules"><legend>Modules Aurion</legend>${QUESTIONS.map(([k,l])=>`<label class="field" for="ob-q-${k}"><span>${esc(l)}</span><select id="ob-q-${k}"><option value="">Votre choix</option><option ${q[k]==='Oui'?'selected':''}>Oui</option><option ${q[k]==='Non'?'selected':''}>Non</option></select></label>`).join('')}</fieldset>
     <div class="button-row ob-auto-row"><button type="button" class="btn secondary" id="ob-auto-modules">Détecter les modules recommandés</button><small class="help" id="ob-auto-status" role="status" aria-live="polite">Aurion peut déduire les modules utiles de votre métier et de votre activité — vous gardez la main sur chaque choix.</small></div>
-    <details class="advanced ob-advanced-modules"><summary>Fonctions avancées (${ADVANCED_QUESTIONS.length})</summary><p class="help">Ces fonctions étaient absentes du parcours d’accueil. Elles s’activent uniquement si vous le décidez.</p><fieldset class="ob-modules">${ADVANCED_QUESTIONS.map(([k,l])=>`<label class="field" for="ob-q-${k}"><span>${esc(l)}</span><select id="ob-q-${k}"><option value="">Votre choix</option><option ${q[k]==='Oui'?'selected':''}>Oui</option><option ${q[k]==='Non'?'selected':''}>Non</option></select></label>`).join('')}</fieldset></details>
+    <details class="advanced ob-advanced-modules"><summary>Fonctions avancées (${ADVANCED_QUESTIONS.length})</summary><p class="help">Ces fonctions étaient absentes du parcours d’accueil. Elles s’activent uniquement si vous le décidez.</p><fieldset class="ob-modules">${ADVANCED_QUESTIONS.map(([k,l])=>{const soon=['maintenance','device'].includes(k);return `<label class="field" for="ob-q-${k}"><span>${esc(l)}</span><select id="ob-q-${k}" ${soon?'disabled aria-disabled="true"':''}><option value="">${soon?'À venir':'Votre choix'}</option><option ${q[k]==='Oui'?'selected':''}>Oui</option><option ${q[k]==='Non'?'selected':''}>Non</option></select></label>`}).join('')}</fieldset></details>
     ${nav()}</form>`;
   // Préremplissage déterministe du métier à partir de l'activité (aucune IA) : proposé, jamais imposé.
   // V2 — la liste classée est affichée avec son niveau de confiance et ses raisons ; chaque
@@ -217,16 +217,16 @@ function stepActivity(slot){
       const has=(...xs)=>xs.some(x=>mods.includes(x)||title.includes(x));
       const rec={parts:has('pièce','piece','matériel','composant','catalogue','produit'),stock:has('pièce','piece','matériel','composant','catalogue'),support:has('garantie','sav','appareil','véhicule','installation'),agenda:true,accounting:true,chantiers:has('chantier','installation','projet','travaux','véhicule'),maintenance:/entretien|maintenance|chauffage|plomberie|clim|jardin|piscine|nettoyage|serrure|vitrerie/.test(title),warranty:has('garantie'),time:has('intervention','installation','prestation','projet'),device:has('appareil','véhicule','installation','matériel','ordinateur'),portal:true,einvoice:true,forecast:true};
       let enabled=0;
-      for(const [k,v] of Object.entries(rec)){const el=document.getElementById(`ob-q-${k}`);if(!el)continue;el.value=v?'Oui':'Non';if(v)enabled++}
+      for(const [k,v] of Object.entries(rec)){if(['maintenance','device'].includes(k))continue;const el=document.getElementById(`ob-q-${k}`);if(!el)continue;el.value=v?'Oui':'Non';if(v)enabled++}
       if(status)status.textContent=`${enabled} module${enabled>1?'s':''} recommandé${enabled>1?'s':''} pour « ${r?.title||'votre métier'} ». Vérifiez puis enregistrez : chaque choix reste modifiable.`;
     }catch(x){if(status)status.textContent=x?.message||'Détection impossible : choisissez vos modules manuellement.'}
     finally{if(btn){btn.disabled=false;btn.textContent='Détecter les modules recommandés'}}
   });
   bindForm(slot,async()=>{
-    const answers=Object.fromEntries([...QUESTIONS,...ADVANCED_QUESTIONS].map(([k])=>[k,val(`ob-q-${k}`)]));
+    const answers=Object.fromEntries([...QUESTIONS,...ADVANCED_QUESTIONS].map(([k])=>[k,['maintenance','device'].includes(k)?(q[k]||''):val(`ob-q-${k}`)]));
     state.company=await api.updateOrganization(orgBody({customActivity:val('ob-custom')},{questionnaire:{...(state.company.configuration_data?.questionnaire||{}),...answers},completed:true,secondary_activities:val('ob-secondary')}));
     const modules={support:'support',agenda:'agenda',accounting:'accounting',parts:'easyfixit',stock:'stock',chantiers:'chantiers',maintenance:'maintenance',warranty:'warranty',time:'time_tracking',device:'devices',portal:'portal',einvoice:'einvoice',forecast:'forecast'};
-    for(const [k,v] of Object.entries(answers))if(v&&modules[k]){try{await api.setModule(modules[k],v==='Oui')}catch{}}
+    for(const [k,v] of Object.entries(answers))if(v&&modules[k]&&!['maintenance','device'].includes(k)){try{await api.setModule(modules[k],v==='Oui')}catch{}}
     const profileCode=val('ob-profile');
     if(a.id&&profileCode&&profileCode!==a.profile_code){
       // Traçabilité V2 : l'enregistrement de l'activité passe d'abord (mise à jour du
