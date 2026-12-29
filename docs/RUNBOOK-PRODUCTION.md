@@ -57,3 +57,71 @@ Le script `backend/scripts/backup-nightly.mjs` enchaîne : dump `backup-db.mjs` 
 - Alerte d'absence : si `lastBackupAt` date de plus de 26 h, l'alerte quotidienne des lettres mortes (même canal e-mail d'exploitation) le signale ; la supervision externe de `/health` peut également surveiller ce champ.
 - La clé de chiffrement reste sauvegardée SÉPARÉMENT des données (règle §2 inchangée) : sans elle, les secrets et fichiers chiffrés sont illisibles après restauration.
 - Test de restauration (§3) : à rejouer AVANT l'ouverture commerciale puis au moins une fois pendant le pilote (critère F5-6 de docs/PILOTE-SUIVI.md). Statuts honnêtes : voir docs/GO-LIVE-15.4.51.md.
+
+
+---
+
+## Lot 6 — sauvegarde/restauration, SMTP TLS, UBL/CII (cahier §4.18, 28 décembre 2026)
+
+### Sauvegarde : échec franc, aucun secret en argv
+- `backup-db.mjs` transmet l'URL via `PGDATABASE` (environnement du processus
+  fils), jamais en argument (visible dans la liste des processus), et expurge
+  URL/mot de passe des messages d'erreur. Un dump que `pg_restore --list` ne
+  peut pas relire fait désormais **échouer** la sauvegarde (code 1, fichier
+  conservé pour diagnostic mais invalide) : le journal nocturne ne marquera
+  plus jamais `ok` une sauvegarde corrompue. L'empreinte SHA-256 est affichée.
+- `backup-nightly.mjs` conserve le dernier `lastSuccessAt` connu en cas
+  d'échec, journalise le fichier annoncé par le run courant (pas le plus
+  récent du répertoire) et vérifie le SHA-256 de la copie secondaire.
+- Reste opérateur (inchangé) : chiffrement du dump, copie hors site 3-2-1,
+  sauvegarde **séparée** de `AURION_ENCRYPTION_KEY`, et sauvegarde des objets
+  privés (bucket) — aucun de ces éléments n'est automatisé par ce lot.
+
+### Restauration jetable : garde normalisée et preuve RLS réelle
+- `restore-db.mjs` refuse la cible si elle désigne la même base que
+  `DATABASE_URL`, `AURION_MIGRATION_DATABASE_URL` ou
+  `AURION_ADMIN_DATABASE_URL` en comparaison **normalisée** (hôte, port, nom
+  de base — identifiants et paramètres ignorés), et exige un nom de base
+  explicitement jetable (`restore`, `drill`, `test`, `jetable`, `disposable`
+  ou `sandbox`). L'URL cible transite par `PGDATABASE`, jamais en argv.
+- Après restauration, le script vérifie la RLS active sur les tables clés
+  (dont `email_outbox`, `platform_tiime_config`) puis, si
+  `AURION_RUNTIME_DB_ROLE` est défini, lit `clients`/`email_outbox` **en tant
+  que rôle runtime sans contexte tenant** : zéro ligne exigée (l'ancien
+  contrôle lisait en propriétaire, ce qui ne prouvait rien). La durée est
+  affichée et doit être consignée au journal de l'exercice.
+- Prérequis de l'exercice : créer d'abord dans le cluster jetable les rôles
+  `aurion_runtime`, `aurion_admin` et le rôle runtime (les politiques du dump
+  les référencent), restaurer aussi les objets privés vers un bucket jetable,
+  démarrer l'application sur cette cible, vérifier compte/facture/justificatif/
+  export et secrets déchiffrables (§3), puis consigner date, durée, versions
+  et écarts. **État au 28 décembre 2026 : exercice complet non exécuté**
+  (aucun environnement jetable ni bucket fourni, production interdite) —
+  blocage consigné, pas une preuve. Les gardes et l'échec franc sont couverts
+  par `backend/tests/lot6-securite-conformite.contract.test.mjs` (faux
+  binaires, URL fictives) et la RLS par le test d'intégration lot 6 en CI.
+
+### SMTP TLS sans secret
+- Toute construction de transport (`makeTransport`, y compris les réglages
+  relus en base par `loadSettings`) passe la garde fail-closed
+  `assertMailTransportSecurity` : `none` uniquement vers le poste local,
+  sécurité inconnue/hôte invalide/CRLF d'en-tête refusés, TLS ≥ 1.2 avec
+  vérification de certificat explicite. Les erreurs renvoyées ne contiennent
+  plus le message brut du serveur. Le test SMTP réel avec un compte de
+  l'opérateur reste à faire hors production (aucun secret fourni à ce lot).
+
+### UBL/CII : XSD/Schematron sans annonce de conformité
+- Le validateur interne refuse désormais DTD/entités (XXE), dates
+  calendaires impossibles, devise différente de l'attendue, namespace
+  UBL/CII absent et ventilations TVA multiples non contrôlées. Il reste
+  structurel/arithmétique et **ne prouve pas** la conformité.
+- `backend/scripts/validate-einvoice-external.mjs` est la porte de preuve :
+  artefacts XSD/Schematron officiels versionnés fournis par l'opérateur +
+  lanceur Schematron configuré (`AURION_SCHEMATRON_VALIDATOR_CMD`), sinon
+  **BLOQUÉ (code 3), conformité non prouvée**. En cas de succès, la preuve
+  est limitée au fichier testé, avec SHA-256 du fichier et des artefacts ;
+  elle ne vaut ni conformité globale ni acceptation par une plateforme
+  agréée. Jeu de test attendu avant toute annonce : un UBL et un CII valides
+  générés par Aurion, plus leurs variantes invalides (montant falsifié,
+  mention absente), validés par cette porte puis par la plateforme agréée.
+  **État au 28 décembre 2026 : artefacts/lanceur non fournis — bloqué.**

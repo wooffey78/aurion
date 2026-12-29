@@ -41,12 +41,37 @@ export function normalizeSettings(input: any, fallbackPassword?: string): MailSe
   if (!host) throw new AurionError('INVALID_INPUT', 'Serveur d’envoi (SMTP) manquant : ouvrez les paramètres avancés.');
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new AurionError('INVALID_INPUT', 'Port invalide.');
   if (security === 'none' && !isLocalHost(host)) throw new AurionError('INVALID_INPUT', 'Une connexion non chiffrée n’est autorisée que vers le poste local.');
-  return { email, password, host, port, security, username: String(input?.username || email).trim(), fromName: String(input?.fromName || '').trim() || undefined };
+  const username = String(input?.username || email).trim();
+  const fromName = String(input?.fromName || '').trim() || undefined;
+  assertMailTransportSecurity({ email, password, host, port, security, username, fromName });
+  return { email, password, host, port, security, username, fromName };
+}
+
+/** Lot 6 (§4.18) — garde TLS fail-closed, appliquée à TOUT transport, y compris
+ *  les réglages relus en base (loadSettings) ou construits hors normalizeSettings :
+ *  une ligne historique/falsifiée security='none' vers un hôte distant, une
+ *  sécurité inconnue, un hôte contenant schéma/espaces/contrôles ou un en-tête
+ *  avec CRLF sont refusés avant toute connexion. Aucun secret n'est journalisé. */
+export function assertMailTransportSecurity(s: MailSettings): void {
+  if (!['ssl', 'starttls', 'none'].includes(s.security))
+    throw new AurionError('INVALID_INPUT', 'Mode de sécurité SMTP inconnu : choisissez SSL/TLS ou STARTTLS.');
+  const host = String(s.host || '').trim();
+  if (!host || /[\s\u0000-\u001f\u007f/\\@]/.test(host) || host.includes('://'))
+    throw new AurionError('INVALID_INPUT', 'Serveur d’envoi (SMTP) invalide : indiquez un nom d’hôte sans schéma ni espace.');
+  if (!Number.isInteger(s.port) || s.port < 1 || s.port > 65535)
+    throw new AurionError('INVALID_INPUT', 'Port invalide.');
+  if (s.security === 'none' && !isLocalHost(host))
+    throw new AurionError('INVALID_INPUT', 'Une connexion non chiffrée n’est autorisée que vers le poste local.');
+  for (const value of [s.email, s.username || '', s.fromName || ''])
+    if (/[\r\n]/.test(String(value))) throw new AurionError('INVALID_INPUT', 'En-tête e-mail invalide (retour à la ligne interdit).');
 }
 
 export function makeTransport(s: MailSettings) {
+  assertMailTransportSecurity(s);
   return nodemailer.createTransport({
     host: s.host, port: s.port, secure: s.security === 'ssl', requireTLS: s.security === 'starttls', ignoreTLS: s.security === 'none',
+    // TLS explicite : jamais de certificat non vérifié, jamais < TLS 1.2.
+    tls: { minVersion: 'TLSv1.2', rejectUnauthorized: true },
     auth: { user: s.username || s.email, pass: s.password },
     connectionTimeout: 15000, greetingTimeout: 15000, socketTimeout: 45000,
   });
@@ -62,7 +87,9 @@ function mapMailError(e: any, s: MailSettings) {
   }
   if (['ECONNECTION', 'ETIMEDOUT', 'ESOCKET', 'ENOTFOUND', 'ECONNREFUSED', 'EDNS'].includes(code))
     return new AurionError('MAIL_CONNECTION_FAILED', `Impossible de joindre ${s.host}:${s.port}. Vérifiez votre connexion Internet ou les paramètres avancés (serveur, port, sécurité).`, 502);
-  return new AurionError('MAIL_SEND_FAILED', 'Envoi impossible : ' + String(e?.message || e), 502);
+  // Lot 6 : ne jamais renvoyer le message brut du serveur/librairie (il peut
+  // contenir réponse SMTP, identifiants ou détails internes) — code seul.
+  return new AurionError('MAIL_SEND_FAILED', 'Envoi impossible : le serveur de messagerie a refusé ou interrompu l’envoi' + (code ? ` (code ${code})` : '') + '. Vérifiez les paramètres de messagerie.', 502);
 }
 
 export async function verifySettings(s: MailSettings) {
@@ -84,7 +111,10 @@ export async function loadSettings(orgId: string): Promise<MailSettings | null> 
   if (!a) return null;
   let password = '';
   try { password = decryptSecret(a.password_enc); } catch { throw new AurionError('MAIL_SECRET_UNREADABLE', 'Le mot de passe de messagerie n’est plus lisible : saisissez-le à nouveau dans Paramètres → Messagerie & agenda.'); }
-  return { email: a.email, password, host: a.smtp_host, port: a.smtp_port, security: a.security, username: a.username, fromName: a.from_name || undefined };
+  const settings: MailSettings = { email: a.email, password, host: a.smtp_host, port: a.smtp_port, security: a.security, username: a.username, fromName: a.from_name || undefined };
+  // Réglages historiques relus en base : même garde TLS que la saisie (fail-closed).
+  assertMailTransportSecurity(settings);
+  return settings;
 }
 
 export async function saveSettings(orgId: string, s: MailSettings, provider: string) {

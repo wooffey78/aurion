@@ -206,3 +206,61 @@ test('RLS 074 : le code applicatif propage le contexte tenant (setRequestTenant,
   assert.match(migration, /security definer set search_path = public/, 'les triggers hors contexte tenant doivent être SECURITY DEFINER avec search_path verrouillé');
   assert.match(migration, /enable row level security/, 'RLS doit être activée');
 });
+
+test('RLS lot 6 (137) : email_outbox isolé A/B, tables plateforme fermées au runtime', { skip }, async () => {
+  const orgA = uuid(), orgB = uuid();
+  const outboxA = uuid(), outboxB = uuid();
+  try {
+    for (const o of [orgA, orgB]) {
+      await db.query(`insert into organizations(id,name,activity) values($1,$2,'Test RLS lot 6')`, [o, `Organisation ${o.slice(0, 8)}`]);
+    }
+    await db.withTenant(orgA, async () => {
+      await db.query(`insert into email_outbox(id,organization_id,doc_type,recipient,subject,message) values($1,$2,'invoice','a@example.test','Facture A','Message A')`, [outboxA, orgA]);
+    });
+    await db.withTenant(orgB, async () => {
+      await db.query(`insert into email_outbox(id,organization_id,doc_type,recipient,subject,message) values($1,$2,'invoice','b@example.test','Facture B','Message B')`, [outboxB, orgB]);
+    });
+    await db.withTenant(orgA, async () => {
+      const rows = await db.query('select id from email_outbox');
+      assert.deepEqual(rows.rows.map(r => r.id), [outboxA], 'A ne doit voir que sa boîte d’envoi');
+      const updB = await db.query('update email_outbox set status=$1 where id=$2', ['sent', outboxB]);
+      assert.equal(updB.rowCount, 0, 'A ne doit pas modifier la boîte d’envoi de B');
+      await assert.rejects(
+        db.query(`insert into email_outbox(organization_id,doc_type,recipient) values($1,'quote','x@example.test')`, [orgB]),
+        deniedByDatabase,
+        'A ne doit pas créer un e-mail en attente au nom de B'
+      );
+    });
+    // Sans contexte : échec fermé sur email_outbox.
+    const noContext = await db.query('select count(*)::int n from email_outbox');
+    assert.equal(noContext.rows[0].n, 0, 'sans contexte, aucun e-mail en attente lisible');
+    // Tables plateforme : le rôle runtime ne lit ni n’écrit les secrets Tiime,
+    // l’audit de suppression ni l’écriture de la liste d’administrateurs ;
+    // la bibliothèque globale reste lisible mais non modifiable.
+    const tiime = await db.query('select count(*)::int n from platform_tiime_config');
+    assert.equal(tiime.rows[0].n, 0, 'secrets Tiime invisibles pour le runtime');
+    await assert.rejects(
+      db.query(`insert into platform_tiime_config(api_identifier) values('usurpation')`),
+      deniedByDatabase,
+      'le runtime ne doit pas écrire la configuration Tiime'
+    );
+    const audit = await db.query('select count(*)::int n from account_deletion_audit');
+    assert.equal(audit.rows[0].n, 0, 'audit de suppression invisible pour le runtime');
+    await assert.rejects(
+      db.query(`insert into platform_admin_allowlist(email) values('usurpateur@example.test')`),
+      deniedByDatabase,
+      'le runtime ne doit pas s’ajouter à la liste des administrateurs'
+    );
+    await db.query('select count(*)::int n from profile_service_library');
+    await assert.rejects(
+      db.query(`insert into profile_service_library(profile_code,label) values('test','Usurpation')`),
+      deniedByDatabase,
+      'la bibliothèque globale est en lecture seule pour le runtime'
+    );
+  } finally {
+    await db.withTenant(orgA, async () => { await db.query('delete from email_outbox where id=$1', [outboxA]).catch(() => {}); });
+    await db.withTenant(orgB, async () => { await db.query('delete from email_outbox where id=$1', [outboxB]).catch(() => {}); });
+    await db.query('delete from organizations where id=$1', [orgA]).catch(() => {});
+    await db.query('delete from organizations where id=$1', [orgB]).catch(() => {});
+  }
+});

@@ -72,4 +72,14 @@ test('chiffrement des secrets versionné et lecture du format historique', () =>
   const v1Previous = ['v1', previousIv.toString('base64'), previousCipher.getAuthTag().toString('base64'), previousEncrypted.toString('base64')].join('.');
   assert.equal(decryptSecret(v1Previous), 'secret rotation précédente');
 });
+test('lot6 : transport non chiffré vers un hôte distant refusé même hors normalizeSettings', () => {
+  assert.throws(
+    () => mail.makeTransport({ email: 'moi@example.fr', password: 'x', host: 'smtp.exemple.fr', port: 25, security: 'none' }),
+    /non chiffrée/
+  );
+  assert.throws(
+    () => mail.assertMailTransportSecurity({ email: 'moi@example.fr', password: 'x', host: 'smtp.exemple.fr', port: 587, security: 'inconnu' }),
+    /inconnu/
+  );
+});
 test('fin', () => { server.close(); });

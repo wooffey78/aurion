@@ -37,6 +37,8 @@ test('057 : INSERT sur les tables user_id et DELETE organisation', { skip: !inte
   const ticket = 'd7e8a38e-1bb0-4f10-8b82-1fd05a4c0560';
   const session = 'd7e8a38e-1bb0-4f10-8b82-1fd05a4c0561';
   const credential = 'd7e8a38e-1bb0-4f10-8b82-1fd05a4c0562';
+  let adminPool = null;
+  let allowlistInserted = false;
   try {
     await c.query('BEGIN');
     await c.query('INSERT INTO organizations(id,name,activity) VALUES($1,$2,$3)', [org,'sync-test','test']);
@@ -51,9 +53,18 @@ test('057 : INSERT sur les tables user_id et DELETE organisation', { skip: !inte
       revision = next;
     };
     await c.query("INSERT INTO user_drafts(organization_id,user_id,payload) VALUES($1,$2,'{}'::jsonb)", [org,user]); await assertBumped();
-    // L'administrateur doit être autorisé par la liste (migration 127) : la ligne est créée
-    // dans la même transaction et disparaît au ROLLBACK.
-    await c.query("INSERT INTO platform_admin_allowlist(email) VALUES('sync-test-057@example.invalid') ON CONFLICT (email) DO NOTHING");
+    // L'administrateur doit être autorisé par la liste (migration 127). Depuis la
+    // migration 137 (lot 6), l'écriture de platform_admin_allowlist est réservée au
+    // rôle d'administration : le runtime ne peut plus s'y ajouter. L'insertion passe
+    // donc par le pool admin quand il est fourni (CI), avec nettoyage en finally ;
+    // repli runtime uniquement sans pool admin (installation mono-instance).
+    if (process.env.AURION_ADMIN_DATABASE_URL) {
+      adminPool = new pg.Pool({ connectionString: process.env.AURION_ADMIN_DATABASE_URL, max: 1 });
+      const inserted = await adminPool.query("INSERT INTO platform_admin_allowlist(email) VALUES('sync-test-057@example.invalid') ON CONFLICT (email) DO NOTHING");
+      allowlistInserted = inserted.rowCount > 0;
+    } else {
+      await c.query("INSERT INTO platform_admin_allowlist(email) VALUES('sync-test-057@example.invalid') ON CONFLICT (email) DO NOTHING");
+    }
     await c.query('INSERT INTO platform_admins(user_id) VALUES($1)', [user]);
     const invite = (await c.query("INSERT INTO admin_guest_invites(invited_by,email,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 day') RETURNING id", [user,'guest-057@example.invalid','a'.repeat(64)])).rows[0].id;
     await c.query('INSERT INTO users(id,email,password_hash) VALUES($1,$2,$3)', [guest,'guest-057@example.invalid','not-a-real-password-hash']);
@@ -78,6 +89,10 @@ test('057 : INSERT sur les tables user_id et DELETE organisation', { skip: !inte
     await c.query('ROLLBACK').catch(()=>{});
     throw error;
   } finally {
+    if (adminPool) {
+      if (allowlistInserted) await adminPool.query("DELETE FROM platform_admin_allowlist WHERE email='sync-test-057@example.invalid'").catch(()=>{});
+      await adminPool.end().catch(()=>{});
+    }
     c.release();
     await pool.end();
   }
