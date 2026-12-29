@@ -4,6 +4,9 @@ import { query } from '../db.js';
 import { clientSummary } from './clients.js';
 import { themeForDocumentStyle } from './document-styles.js';
 import { VAT_FRANCHISE_NOTICE } from './mentions.js';
+import { assertValidPdfBuffer } from './pdf-integrity.js';
+import { roundToCent, normalizeRatePercent } from './collected-revenue.js';
+import { documentStatusLabelFr } from './statuses.js';
 
 function money(v:any){return `${Number(v||0).toFixed(2).replace('.',',')} €`}
 /**
@@ -18,20 +21,20 @@ async function documentTheme(organizationId:string){const row=(await query('sele
 async function makePdf(title:string,org:any,rows:Array<[string,string]>,total?:string,theme?:{accent:string;dark:string;font:string},issuedAt?:any){
  const t=theme||themeForDocumentStyle('aurion-classic');
  const FR=t.font==='serif'?'Times-Roman':'Helvetica',FB=t.font==='serif'?'Times-Bold':'Helvetica-Bold';
- const PDFDocument=await pdfkit();return new Promise<Buffer>((resolve,reject)=>{const doc=new PDFDocument({size:'A4',margin:48});const chunks:Buffer[]=[];doc.on('data',(c:Buffer)=>chunks.push(c));doc.on('end',()=>resolve(Buffer.concat(chunks)));doc.on('error',reject);const left=48,right=547,width=499;
+ const PDFDocument=await pdfkit();const buffer=await new Promise<Buffer>((resolve,reject)=>{const doc=new PDFDocument({size:'A4',margin:48});const chunks:Buffer[]=[];doc.on('data',(c:Buffer)=>chunks.push(c));doc.on('end',()=>resolve(Buffer.concat(chunks)));doc.on('error',reject);const left=48,right=547,width=499;
  doc.roundedRect(left,42,width,96,12).fill(t.dark);const tx=left+18;doc.fillColor('#fff').font(FB).fontSize(21).text(esc(org.name)||'Entreprise',tx,58,{width:365});doc.font(FR).fontSize(9).fillColor('#cbd5e1').text(esc(org.activity),tx,86,{width:365});if(org.siret)doc.text(`SIRET : ${esc(org.siret)}`,tx,101,{width:365});
  doc.fillColor('#111827').font(FB).fontSize(20).text(clean(title)||'DOCUMENT',left,164);doc.font(FR).fontSize(9).fillColor('#64748b').text(`Émis le ${new Date().toLocaleDateString('fr-FR')}`,left,190);let y=220;
  doc.roundedRect(left,y,width,50,8).fill('#f1f5f9');doc.fillColor('#0f172a').font(FB).fontSize(10).text('DÉSIGNATION',left+14,y+10,{width:300});doc.text('VALEUR',right-125,y+10,{width:110,align:'right'});y+=50;
  rows.filter(r=>clean(r[0])&&clean(r[1])).forEach((r,i)=>{const label=esc(r[0]),value=esc(r[1]);const valueH=doc.heightOfString(value,{width:145});const labelH=doc.heightOfString(label,{width:315});const h=Math.max(32,Math.max(valueH,labelH)+18);if(y+h>760){doc.addPage();y=54}if(i%2===0)doc.rect(left,y,width,h).fill('#fafafa');doc.fillColor('#334155').font(FR).fontSize(9).text(label,left+14,y+10,{width:315});doc.fillColor('#0f172a').font(FB).fontSize(9).text(value,right-140,y+10,{width:125,align:'right'});y+=h;});
  if(total){y+=14;if(y+70>780){doc.addPage();y=54}doc.roundedRect(left,y,width,60,9).fill('#e8f3ff');doc.fillColor('#0f172a').font(FB).fontSize(12).text('TOTAL TTC',left+18,y+21);doc.fillColor(t.accent).font(FB).fontSize(18).text(total,right-170,y+18,{width:150,align:'right'});y+=80}
- doc.moveTo(left,y).lineTo(right,y).stroke('#e2e8f0');doc.fillColor('#64748b').font(FR).fontSize(7.5).text('Aurion · Document commercial · Les paramètres fiscaux et sociaux restent sous le contrôle de l’entreprise.',left,y+12,{width:width,align:'center'});doc.end();})}
+ doc.moveTo(left,y).lineTo(right,y).stroke('#e2e8f0');doc.fillColor('#64748b').font(FR).fontSize(7.5).text('Aurion · Document commercial · Les paramètres fiscaux et sociaux restent sous le contrôle de l’entreprise.',left,y+12,{width:width,align:'center'});doc.end();});return assertValidPdfBuffer(buffer)}
 
-export async function quotePdf(organizationId:string,id:string){const theme=await documentTheme(organizationId);const q=await query(`select q.*,c.name client_name,c.email client_email,c.phone client_phone,c.address client_address,o.name company_name,o.activity company_activity,o.siret,a.name activity_name,a.cgv_text activity_cgv,src.number source_invoice_number,coalesce((select sum(ir.penalty_amount) from invoice_reminders ir where ir.quote_id=q.id),0) total_penalty_amount,coalesce((select sum(cn.total_ttc) from quotes cn where cn.organization_id=q.organization_id and cn.reverses_document_id=q.id and cn.document_type='credit_note' and lower(coalesce(cn.status,'')) not in ('draft','brouillon','canceled','cancelled','annulé','annule','void','deleted')),0) credit_total from quotes q left join clients c on c.id=q.client_id join organizations o on o.id=q.organization_id left join activities a on a.id=q.activity_id left join quotes src on src.id=q.reverses_document_id and src.organization_id=q.organization_id where q.id=$1 and q.organization_id=$2`,[id,organizationId]);if(!q.rowCount)throw new Error('NOT_FOUND');const x=q.rows[0];const title=x.document_type==='invoice'?`FACTURE ${x.number}`:x.document_type==='credit_note'?`AVOIR ${x.number}`:`DEVIS ${x.number}`;
+export async function quotePdf(organizationId:string,id:string){const theme=await documentTheme(organizationId);const q=await query(`select q.*,c.name client_name,c.email client_email,c.phone client_phone,c.address client_address,o.name company_name,o.activity company_activity,o.siret,a.name activity_name,a.cgv_text activity_cgv,src.number source_invoice_number,coalesce((select sum(ir.penalty_amount) from invoice_reminders ir where ir.quote_id=q.id),0) total_penalty_amount,coalesce((select sum(cn.total_ttc) from quotes cn where cn.organization_id=q.organization_id and cn.reverses_document_id=q.id and cn.document_type='credit_note' and lower(coalesce(cn.status,'')) not in ('draft','brouillon','canceled','cancelled','annulé','annule','void','deleted')),0) credit_total,coalesce((select sum(p.amount) from invoice_payments p where p.quote_id=q.id),0) collected_total from quotes q left join clients c on c.id=q.client_id join organizations o on o.id=q.organization_id left join activities a on a.id=q.activity_id left join quotes src on src.id=q.reverses_document_id and src.organization_id=q.organization_id where q.id=$1 and q.organization_id=$2`,[id,organizationId]);if(!q.rowCount)throw new Error('NOT_FOUND');const x=q.rows[0];const title=x.document_type==='invoice'?`FACTURE ${x.number}`:x.document_type==='credit_note'?`AVOIR ${x.number}`:`DEVIS ${x.number}`;
  // Le document remis au CLIENT ne montre jamais le prix d'achat fournisseur, la marge ni
  // un coût interne. Seules les lignes vendues, le total HT, la TVA et le TTC figurent.
  const items=(await query('select label,quantity,unit_price from quote_items where quote_id=$1 order by position',[id])).rows;
  const lines:[string,string][]=items.length
-  ?items.map((i:any)=>[`${esc(i.label)} × ${Number(i.quantity)}`,money(Number(i.unit_price)*Number(i.quantity))])
+  ?items.map((i:any)=>[`${esc(i.label)} × ${Number(i.quantity)}`,money(roundToCent(Number(i.unit_price)*Number(i.quantity)))])
   :[['Prestation',esc(x.intervention||x.product||'')]];
  const vatLine=Number(x.total_tva)===0?`0,00 € — ${VAT_FRANCHISE_NOTICE}`:money(x.total_tva);
  const rows:Array<[string,string]>=[['Client',esc(x.client_name||'')]];
@@ -39,8 +42,9 @@ export async function quotePdf(organizationId:string,id:string){const theme=awai
  rows.push(['Adresse',esc(x.billing_address_snapshot||x.client_address||'')]);
  if(x.intervention_address_snapshot)rows.push(['Adresse d’intervention',esc(x.intervention_address_snapshot)]);
  // Lot 3 — même montant dû que l'écran/PDF natif ; shipping_cost (achat) jamais affiché.
- const penalty=Number(x.total_penalty_amount||0),paid=x.document_type==='invoice'?Number(x.amount_paid||0):0,credit=x.document_type==='invoice'?Number(x.credit_total||0):0;
- const due=Math.max(0,Number(x.total_ttc||0)+penalty-paid-credit);
+ // Déjà réglé prouvé par les lignes de paiement, jamais par le seul statut/amount_paid.
+ const penalty=roundToCent(x.total_penalty_amount),paid=x.document_type==='invoice'?roundToCent(x.collected_total):0,credit=x.document_type==='invoice'?roundToCent(x.credit_total):0;
+ const due=roundToCent(Math.max(0,roundToCent(x.total_ttc)+penalty-paid-credit));
  rows.push(['Intervention',esc(x.intervention||'')],...lines,['Total HT',money(x.total_ht)],['TVA',vatLine],['Total TTC',money(x.total_ttc)]);
  if(penalty>0)rows.push(['Majorations de retard',money(penalty)]);
  if(paid>0)rows.push(['Déjà réglé','− '+money(paid)]);
@@ -106,11 +110,11 @@ export async function clientPdf(organizationId:string,id:string){
       y+=26};
     table('Historique des documents',[{h:'N°',w:110},{h:'Type',w:64},{h:'Date',w:70},{h:'Prestation',w:150},{h:'Montant TTC',w:W-394-14,a:'right'}],
       (sum.documents as any[]).slice(0,40).map(d=>[d.number,d.document_type==='invoice'?'Facture':'Devis',fd(d.created_at),d.intervention||'',eur(d.total_ttc)]));
-    table('Rendez-vous',[{h:'Date',w:150},{h:'Objet',w:W-150-14-90},{h:'Statut',w:90}],(sum.appointments as any[]).slice(0,15).map(a=>[new Date(a.starts_at).toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'}),a.title,({planned:'Planifié',done:'Terminé',cancelled:'Annulé'} as any)[a.status]||a.status||'']));
+    table('Rendez-vous',[{h:'Date',w:150},{h:'Objet',w:W-150-14-90},{h:'Statut',w:90}],(sum.appointments as any[]).slice(0,15).map(a=>[new Date(a.starts_at).toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'}),a.title,({planned:'Planifié',done:'Terminé',cancelled:'Annulé'} as any)[a.status]||documentStatusLabelFr(a.status)]));
     table('Appareils / dossiers',[{h:'Type',w:120},{h:'Marque / modèle',w:200},{h:'Référence',w:W-320-14}],(sum.devices as any[]).map(d=>[d.type||'',[d.brand,d.model].filter(Boolean).join(' '),d.imei||d.serial_number||'']));
     doc.end();
   });
-  return {buffer,row:c};
+  return {buffer:assertValidPdfBuffer(buffer),row:c};
 }
 
 export async function supplierPdf(organizationId:string,id:string){const theme=await documentTheme(organizationId);
@@ -130,7 +134,7 @@ export async function partPdf(organizationId:string,id:string){const theme=await
   const o=(await query('select name,activity,siret from organizations where id=$1',[organizationId])).rows[0]||{};
   // P0 — le taux de TVA vient de l'activité ; sans taux, franchise en base (art. L. 233-3 du CIBS). Aucun taux figé.
   const activityVat=(await query('select vat_rate from activities where id=$1 and organization_id=$2',[x.activity_id,organizationId])).rows[0];
-  const vatRate=Number(activityVat?.vat_rate||0);
+  const vatRate=normalizeRatePercent(activityVat?.vat_rate);
   const rows:[string,string][]=[
     ['Désignation',esc(x.name||'')],
     ...(x.reference?[['Référence',esc(x.reference)] as [string,string]]:[]),
@@ -141,7 +145,7 @@ export async function partPdf(organizationId:string,id:string){const theme=await
     ['Stock',esc(x.stock??0)],
     ...(x.min_stock_threshold!=null?[['Seuil d’alerte',esc(x.min_stock_threshold)] as [string,string]]:[]),
     ['Prix de vente HT',money(x.selling_price)],
-    [`Prix de vente TTC${vatRate>0?` (TVA ${vatRate.toLocaleString('fr-FR')} %)`:` (${VAT_FRANCHISE_NOTICE})`}`,money(Number(x.selling_price||0)*(1+vatRate/100))],
+    [`Prix de vente TTC${vatRate>0?` (TVA ${vatRate.toLocaleString('fr-FR')} %)`:` (${VAT_FRANCHISE_NOTICE})`}`,money(roundToCent(Number(x.selling_price||0)*(1+vatRate/100)))],
     ...((Array.isArray(x.suppliers)&&x.suppliers.length)?[['Fournisseurs (prix d’achat HT)',x.suppliers.map((s:any)=>`${esc(s.supplier||'—')} · ${money(s.purchasePrice)}`).join('  ·  ')] as [string,string]]:[]),
   ];
   return {buffer:await makePdf('FICHE PRODUIT',{name:x.name?`${o.name||''}`:o.name,activity:o.activity,siret:o.siret},rows,undefined,theme),row:x};

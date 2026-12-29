@@ -6,6 +6,7 @@ import { sendOrgMail, mailConfigured } from './mail.js';
 import { renderDocument } from './document-renderer.js';
 import { readPrivateObject } from './storage.js';
 import { signatureForEmail, emailBodyHtml } from './signature.js';
+import { assertValidPdfBuffer } from './pdf-integrity.js';
 
 export async function queueOutboxEmail(org: string, quoteId: string, docType: 'quote' | 'invoice', recipient: string, subject: string, message: string, lastError: string | null = null) {
   const existing = (await query(`select id from email_outbox where organization_id=$1 and quote_id=$2 and doc_type=$3 and status='pending' order by created_at desc limit 1`, [org, quoteId, docType])).rows[0];
@@ -29,7 +30,7 @@ export async function flushOutbox(org: string, limit = 20) {
       if (!o.quote_id) throw new Error('Document source introuvable');
       const type = o.doc_type === 'invoice' ? 'invoice' as const : 'quote' as const;
       const d = await renderDocument(org, o.quote_id, type);
-      const pdf = await readPrivateObject(d.keys.pdf);
+      const pdf = assertValidPdfBuffer(await readPrivateObject(d.keys.pdf)); // jamais de pièce jointe blanche
       const sig = await signatureForEmail(org, d.row.activity_id, type);
       await sendOrgMail(org, { to: o.recipient, subject: o.subject, text: o.message + sig.text, html: emailBodyHtml(o.message, sig.html), attachments: [...(sig.inlineAttachments || []), { filename: `${d.row.number}.pdf`, content: pdf }] });
       await query(`update quotes set sent_at=now(),updated_at=now() where id=$1 and organization_id=$2`, [o.quote_id, org]);

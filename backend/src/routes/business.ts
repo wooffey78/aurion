@@ -13,7 +13,8 @@ import { sendOrgMail, mailConfigured } from '../services/mail.js';
 import { loadAppointment, syncAppointment } from '../services/calendar.js';
 import { clientSummary } from '../services/clients.js';
 import { monthlyAccounting } from '../services/accounting.js';
-import { collectedPaymentsCte, internalMileageCost, purchaseVatTreatment, socialZeroWarning } from '../services/collected-revenue.js';
+import { collectedPaymentsCte, unreconciledLegacyCte, legacyUnreconciledWarning, internalMileageCost, purchaseVatTreatment, socialZeroWarning, roundToCent, normalizeRatePercent, sumRatePercents, htFromTtc } from '../services/collected-revenue.js';
+import { assertValidPdfBuffer } from '../services/pdf-integrity.js';
 import { queueOutboxEmail, flushOutbox, outboxCount } from '../services/email-outbox.js';
 import { documentForecastEntries } from '../services/document-forecast.js';
 import { accountingReportCsv } from '../services/accounting-report.js';
@@ -535,12 +536,12 @@ async function prepareQuoteCalculation(org:string,activityId:string,body:any,cur
   const laborSellingHt=resolved.laborSellingHt===undefined?undefined:optionalNumber(resolved.laborSellingHt,'Prix de vente main-d’œuvre',0,1e9)??undefined;
   const laborExplicit=resolved.laborExplicit;
   const laborInternalCostHt=optionalNumber(effective('laborInternalCostHt','labor_internal_cost_ht'),'Coût interne main-d’œuvre',0,1e9)??0;
-  const vatRate=requiredNumber(effective('vatRate','vat_rate'),'TVA',0,100);
+  const vatRate=normalizeRatePercent(requiredNumber(effective('vatRate','vat_rate'),'TVA',0,100));
   const contributionOverrides=firstDefined(body,'contributions')!==undefined
     ?body.contributions
     :firstDefined(current,'contribution_snapshot');
   const contributions=await documentContributions(org,activityId,{...body,contributions:contributionOverrides});
-  const contributionRates=contributions.map((c:any)=>({...c,rate:optionalNumber(c.rate,'Taux de cotisation',0,99.99)??0}));
+  const contributionRates=contributions.map((c:any)=>({...c,rate:normalizeRatePercent(optionalNumber(c.rate,'Taux de cotisation',0,99.99)??0)}));
   let targetTtc=requiredNumber(resolved.targetTtc??0,'Prix TTC',0,1e9);
   let catalogPricing=resolved.catalogPricing;
   if(resolved.targetSource==='catalog'){
@@ -2572,21 +2573,12 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
       query(`select coalesce(sum(total_ht),0)::numeric total from quotes where organization_id=$1 and activity_id=$2 and document_type='quote' and lower(coalesce(status,'')) not in ('canceled','cancelled','annulé','annule','rejected','refused','expired','void','deleted')`,[org,aid]),
       query(`select count(*)::int n,min(coalesce(next_reminder_at,due_at,created_at)) first_date from quotes where organization_id=$1 and activity_id=$2 and document_type='invoice' and payment_status<>'paid' and reminder_count=3 and lower(coalesce(status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')`,[org,aid]),
       query(`
-      -- 15.4.61 — CROISEMENT des sources d'encaissement pour la moyenne historique : les
-      -- factures marquées payées sans ligne de paiement (saisie directe, import Excel)
-      -- pèsentaient 0 € dans la moyenne, ce qui vidait les projections. Même union que le
-      -- moteur comptable (services/accounting.ts) : paiements détaillés ∪ factures payées.
+      -- Lot 1 : moyenne historique sur paiements datés prouvés uniquement, filtrés
+      -- par activité. Une facture « payée » sans ligne ne crée aucun encaissement.
       with cash as (
         select p.paid_at,(p.amount/nullif(1+q.vat_rate/100,0)) ht
         from invoice_payments p join quotes q on q.id=p.quote_id
         where q.organization_id=$1 and q.activity_id=$2 and q.document_type='invoice'
-          and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')
-        union all
-        select coalesce(q.paid_at,q.updated_at,q.created_at),(q.amount_paid/nullif(1+q.vat_rate/100,0)) ht
-        from quotes q
-        where q.organization_id=$1 and q.activity_id=$2 and q.document_type='invoice'
-          and q.payment_status in ('paid','partially_paid') and coalesce(q.amount_paid,0)>0
-          and not exists(select 1 from invoice_payments p2 where p2.quote_id=q.id)
           and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')
       )
       select (
@@ -2609,24 +2601,14 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
       // Compteur réel des rendez-vous programmés (futurs, non annulés), sans limite de
       // lignes chargées : l'encart accueil affiche le total, pas un échantillon.
       query(`select count(*)::int n from appointments where organization_id=$1 and activity_id=$2 and starts_at>now() and lower(coalesce(status,''))<>'canceled'`,[org,aid]),
-      // Encaissements TTC réellement datés dans le mois : lignes de paiements enregistrées
-      // (y compris les acomptes), plus compatibilité avec les anciennes factures réglées
-      // directement sans ligne de paiement. Les remboursements restent séparés des recettes.
+      // Encaissements TTC réellement datés dans le mois : lignes de paiements
+      // enregistrées uniquement (acomptes inclus). Les remboursements restent séparés.
       query(`with cash as (
         select p.paid_at,p.amount::numeric amount_ttc
         from invoice_payments p join quotes q on q.id=p.quote_id
         where q.organization_id=$1 and q.activity_id=$2 and q.document_type='invoice'
           and p.paid_at>=date_trunc('month',current_timestamp)
           and p.paid_at<date_trunc('month',current_timestamp)+interval '1 month'
-          and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')
-        union all
-        select coalesce(q.paid_at,q.updated_at,q.created_at),q.amount_paid::numeric
-        from quotes q
-        where q.organization_id=$1 and q.activity_id=$2 and q.document_type='invoice'
-          and q.payment_status in ('paid','partially_paid') and coalesce(q.amount_paid,0)>0
-          and not exists(select 1 from invoice_payments p2 where p2.quote_id=q.id)
-          and coalesce(q.paid_at,q.updated_at,q.created_at)>=date_trunc('month',current_timestamp)
-          and coalesce(q.paid_at,q.updated_at,q.created_at)<date_trunc('month',current_timestamp)+interval '1 month'
           and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')
       )
       select coalesce((select sum(amount_ttc) from cash),0)::numeric payments_ttc,
@@ -2656,7 +2638,7 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     // la prévision de facturation ne faisait pas ce qu’elle est censée faire. Les devis ouverts
     // restent le potentiel affiché séparément (trésorerie) et alimentent les horizons 3/6 mois/année.
     const nextMonth=monthHt+historicalAverage;
-    const forecast={month:monthHt,monthHt,month1:nextMonth,months3:monthHt+historicalAverage*2+open,months6:monthHt+historicalAverage*5+open,year:yearToDateHt+historicalAverage*remainingMonths+open,monthlyAverage:historicalAverage,historyMonths,effectiveHistoryMonths,method:`Prévision en HT : encaissements historiques HT moyens (moyenne ramenée aux ${effectiveHistoryMonths} mois effectivement historisés${effectiveHistoryMonths<historyMonths?`, et non aux ${historyMonths} mois de la fenêtre`:''}, paiements détaillés et factures payées croisées), réalisé du mois, et devis ouverts HT pour les horizons 3/6 mois et année — le mois à venir n’ajoute plus l’intégralité des devis ouverts. SAV financiers ramenés en HT ; devis annulés ou refusés exclus. L’année combine le réalisé depuis janvier et les mois restants estimés.`};
+    const forecast={month:monthHt,monthHt,month1:nextMonth,months3:monthHt+historicalAverage*2+open,months6:monthHt+historicalAverage*5+open,year:yearToDateHt+historicalAverage*remainingMonths+open,monthlyAverage:historicalAverage,historyMonths,effectiveHistoryMonths,method:`Prévision en HT : encaissements historiques HT moyens (moyenne ramenée aux ${effectiveHistoryMonths} mois effectivement historisés${effectiveHistoryMonths<historyMonths?`, et non aux ${historyMonths} mois de la fenêtre`:''}, paiements datés prouvés uniquement), réalisé du mois, et devis ouverts HT pour les horizons 3/6 mois et année — le mois à venir n’ajoute plus l’intégralité des devis ouverts. SAV financiers ramenés en HT ; devis annulés ou refusés exclus. L’année combine le réalisé depuis janvier et les mois restants estimés.`};
     const warr=warrResult.rows[0];
     const appointments=appointmentsResult.rows;
     const sub=subResult.rows[0]||null;
@@ -2695,29 +2677,31 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     // 15.4.67 — e-mails en attente (boîte d'envoi) exposés au tableau de bord : le journal de
     // bord affiche la file et propose l'envoi immédiat (POST /communications/email/flush).
     const pendingEmails=await outboxCount(org).catch(()=>0);
-    return {tickets:Number(t.rows[0]?.n||0),unpaidCount:Number(u.rows[0]?.n||0),unpaidTotal:Number(u.rows[0]?.total||0),paymentsTtcMonth:Number(cashMonthResult.rows[0]?.payments_ttc||0),refundsTtcMonth:Number(cashMonthResult.rows[0]?.refunds_ttc||0),forecastEntries:cashForecast.entries,pendingEmails,fourthReminderCount:Number(r4.rows[0]?.n||0),upcomingAppointments:Number(upcomingAppointmentsResult.rows[0]?.n||0),lowStockCount,tasksOpenCount,accountantOpenRequests,forecast,subscription:freeAccess?null:sub,warranty:{count:Number(warr?.n||0),nextEnd:warr?.next_end||null},trialDaysLeft:freeAccess?0:trialDaysLeft,journal};
+    return {tickets:Number(t.rows[0]?.n||0),unpaidCount:Number(u.rows[0]?.n||0),unpaidTotal:roundToCent(u.rows[0]?.total),paymentsTtcMonth:roundToCent(cashMonthResult.rows[0]?.payments_ttc),refundsTtcMonth:roundToCent(cashMonthResult.rows[0]?.refunds_ttc),forecastEntries:cashForecast.entries,pendingEmails,fourthReminderCount:Number(r4.rows[0]?.n||0),upcomingAppointments:Number(upcomingAppointmentsResult.rows[0]?.n||0),lowStockCount,tasksOpenCount,accountantOpenRequests,forecast,subscription:freeAccess?null:sub,warranty:{count:Number(warr?.n||0),nextEnd:warr?.next_end||null},trialDaysLeft:freeAccess?0:trialDaysLeft,journal};
   });
   app.get('/accounting/summary',async r=>{
     const aid=await ensureActivity(r,activityId(r));
     const year=Number((r.query as any)?.year)||new Date().getFullYear();const org=r.auth!.organizationId;
     const months=await monthlyAccounting(org,aid!,year);
     const totals=months.reduce((t,m)=>({revenue_ht:t.revenue_ht+m.revenueHt,collected_ttc:t.collected_ttc+(m.collectedTtc||0),vat:t.vat+m.vat,purchases:t.purchases+m.purchases,purchase_vat:t.purchase_vat+(m.purchaseVat||0),purchase_vat_definitive:t.purchase_vat_definitive+(m.purchaseVatDefinitive||0),social:t.social+m.social,mileage_total:t.mileage_total+Number(m.mileage||0)}),{revenue_ht:0,collected_ttc:0,vat:0,purchases:0,purchase_vat:0,purchase_vat_definitive:0,social:0,mileage_total:0});
-    // 15.4.61 — « Factures encaissées » croise les mêmes sources que le moteur comptable :
-    // paiements détaillés ∪ factures payées sans ligne de paiement (saisie directe, import
-    // Excel) — sinon l'encart restait à 0 pour une activité dont les factures sont marquées
-    // payées sans enregistrement de paiement détaillé.
-    const count=Number((await query(`select count(distinct quote_id)::int n from (
-      select q.id quote_id from invoice_payments p join quotes q on q.id=p.quote_id where q.organization_id=$1 and q.activity_id=$2 and q.document_type='invoice' and p.paid_at>=make_date($3,1,1) and p.paid_at<make_date($3+1,1,1)
-      union
-      select q.id from quotes q where q.organization_id=$1 and q.activity_id=$2 and q.document_type='invoice' and q.payment_status in ('paid','partially_paid') and coalesce(q.amount_paid,0)>0 and not exists(select 1 from invoice_payments p2 where p2.quote_id=q.id) and coalesce(q.paid_at,q.updated_at,q.created_at)>=make_date($3,1,1) and coalesce(q.paid_at,q.updated_at,q.created_at)<make_date($3+1,1,1)
-    ) u`,[org,aid,year])).rows[0]?.n||0);
-    const invoices={...totals,count};
+    // Lot 1 — « Factures encaissées » : au moins un paiement daté prouvé dans
+    // l'année, pour l'activité active. Le legacy sans ligne est signalé à part.
+    const count=Number((await query(`select count(distinct q.id)::int n
+      from invoice_payments p join quotes q on q.id=p.quote_id
+      where q.organization_id=$1 and q.activity_id=$2 and q.document_type='invoice'
+        and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted')
+        and p.paid_at>=make_date($3,1,1) and p.paid_at<make_date($3+1,1,1)`,[org,aid,year])).rows[0]?.n||0);
+    const legacyRow=(await query(`with ${unreconciledLegacyCte({org:'$1',activity:'$2'})}
+      select count(*)::int n,coalesce(sum(amount),0)::numeric total from unreconciled_legacy
+      where legacy_at>=make_date($3,1,1) and legacy_at<make_date($3+1,1,1)`,[org,aid,year])).rows[0]||{};
+    const legacyWarning=legacyUnreconciledWarning(Number(legacyRow.n||0),Number(legacyRow.total||0));
+    const invoices={revenue_ht:roundToCent(totals.revenue_ht),collected_ttc:roundToCent(totals.collected_ttc),vat:roundToCent(totals.vat),purchases:roundToCent(totals.purchases),purchase_vat:roundToCent(totals.purchase_vat),purchase_vat_definitive:roundToCent(totals.purchase_vat_definitive),social:roundToCent(totals.social),mileage_total:roundToCent(totals.mileage_total),count,unreconciledLegacyCount:Number(legacyRow.n||0),unreconciledLegacyTtc:roundToCent(legacyRow.total)};
     const expenseReportsHt=months.reduce((t,m)=>t+Number(m.expenseReports||0),0);
     // Bloc 8 — ventilation par catégorie d'activité (tableau de bord comptabilité).
     const byCategory=await categoryAccounting(org,aid!,year);
     // Bloc 9 — options fiscales déclarées (impôt dû : versement libératoire, jamais une cotisation).
     const fiscalOptions=await orgFiscalOptions(org);
-    const warnings=[...new Set([...months.flatMap(m=>m.warnings||[]),...(byCategory.warnings||[])])];
+    const warnings=[...new Set([...months.flatMap(m=>m.warnings||[]),...(byCategory.warnings||[]),...(legacyWarning?[legacyWarning]:[])])];
     return{year,months:months.map(m=>({month:m.month,revenueHt:m.revenueHt,revenue:m.revenueHt,collectedTtc:m.collectedTtc||0,purchases:m.purchases,social:m.social,mileage:m.mileage,vat:m.vat,purchaseVat:m.purchaseVat,purchaseVatDefinitive:m.purchaseVatDefinitive||0,expenseReports:Number(m.expenseReports||0),invoiceCount:m.invoiceCount,warnings:m.warnings||[]})),invoices,expenseReportsHt,byCategory,fiscalOptions,warnings};
   });
   app.get('/forecast/assumptions',async r=>{
@@ -2748,10 +2732,8 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     const org=r.auth!.organizationId,aid=await ensureActivity(r,activityId(r));
     if(!aid)return {forecastEntries:0,forecastOutputs:0,forecastNet:0,expenses:0,rows:[],collectedTtc:0,collectedMonthTtc:0,warnings:[]};
     const rows=(await query(`select q.id,q.number,q.document_type,q.status,q.created_at,q.total_ttc,q.amount_paid,q.part_cost,q.shipping_cost,q.mileage_km,q.mileage_total,q.mileage_mode,q.mileage_internal_rate,q.labor_internal_cost_ht,q.urssaf_rate,q.contribution_snapshot,q.vat_rate,q.purchase_vat_mode,q.purchase_vat_rate,q.coefficient_basis,q.coefficient_unit,q.coefficient_value,q.part_coefficient_percent,coalesce((select sum(i.quantity) from quote_items i where i.quote_id=q.id),1)::numeric part_quantity,coalesce((select sum(ir.penalty_amount) from invoice_reminders ir where ir.quote_id=q.id),0)::numeric total_penalty_amount,
-      -- Encaissé par document, source unique : paiements détaillés, sinon amount_paid.
-      (case when exists(select 1 from invoice_payments p where p.quote_id=q.id)
-            then coalesce((select sum(p.amount) from invoice_payments p where p.quote_id=q.id),0)
-            else coalesce(q.amount_paid,0) end)::numeric collected_amount
+      -- Encaissé par document : paiements datés prouvés uniquement.
+      coalesce((select sum(p.amount) from invoice_payments p where p.quote_id=q.id),0)::numeric collected_amount
       from quotes q where q.organization_id=$1 and q.activity_id=$2 and ((q.document_type='quote' and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','rejected','refused','expired','void','deleted')) or (q.document_type='invoice' and q.payment_status<>'paid' and lower(coalesce(q.status,'')) not in ('canceled','cancelled','void','deleted'))) order by q.created_at desc`,[org,aid])).rows;
     const cashForecast=await documentForecastEntries(org,aid);
     // Encaissements réels (source unique) : la trésorerie ne les ignorait plus.
@@ -2771,8 +2753,8 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
       const vat=purchaseVatTreatment({vatRate:x.vat_rate,purchaseVatMode:x.purchase_vat_mode,purchaseVatRate:x.purchase_vat_rate,partCost:x.part_cost,shippingCost:x.shipping_cost});
       if(vat.warning&&!warnings.includes(vat.warning))warnings.push(vat.warning);
       // Sortie TVA d'achat = décaissement (définitive en franchise, déductible sinon mais payée).
-      const caHt=Number(x.total_ttc||0)/(1+Number(x.vat_rate||0)/100);
-      const rates=Array.isArray(x.contribution_snapshot)&&x.contribution_snapshot.length?x.contribution_snapshot.filter((c:any)=>String(c?.basis||'ca_ht')==='ca_ht').reduce((t:any,c:any)=>t+Number(c?.rate||0),0):Number(x.urssaf_rate||0);
+      const caHt=htFromTtc(x.total_ttc,x.vat_rate).ht;
+      const rates=Array.isArray(x.contribution_snapshot)&&x.contribution_snapshot.length?sumRatePercents(x.contribution_snapshot.filter((c:any)=>String(c?.basis||'ca_ht')==='ca_ht').map((c:any)=>c?.rate)):normalizeRatePercent(x.urssaf_rate);
       if(caHt>0&&!(rates>0)){const w=socialZeroWarning(caHt,0);if(w&&!warnings.includes(w))warnings.push(w);}
       return n+p+vat.definitive+vat.deductible+caHt*rates/100},0);
     const forecastExpenses=rows.reduce((n:any,x:any)=>n+directCost(x),0);
@@ -2780,15 +2762,12 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     const expenseToReimburse=Number(er.to_reimburse||0);
     const potentialIn=rows.filter((x:any)=>x.document_type==='quote'&&String(x.status||'').toLowerCase()!=='accepted').reduce((n:any,x:any)=>n+Number(x.total_ttc||0),0);
     const signedIn=cashForecast.quotesTtc;
-    // Reste dû engagé, fusion lot1/main + lot2 : formule de aurion_invoice_amount_due
-    // (total TTC + majorations − avoirs émis, plancher 0 par facture) mais encaissé en
-    // source unique lot2 (paiements détaillés, sinon amount_paid) au lieu du seul
-    // amount_paid — jamais de double compte, avoirs toujours déduits.
+    // Reste dû engagé : total TTC + majorations − paiements prouvés − avoirs
+    // émis, plancher 0 par facture. Le legacy sans ligne reste dû tant qu'il
+    // n'est pas rapproché par un paiement enregistré.
     const committedIn=Number((await query(`select coalesce(sum(greatest(0::numeric,coalesce(q.total_ttc,0)
       +coalesce((select sum(ir.penalty_amount) from invoice_reminders ir where ir.quote_id=q.id and ir.organization_id=q.organization_id),0)
-      -(case when exists(select 1 from invoice_payments p where p.quote_id=q.id)
-             then coalesce((select sum(p.amount) from invoice_payments p where p.quote_id=q.id),0)
-             else coalesce(q.amount_paid,0) end)
+      -coalesce((select sum(p.amount) from invoice_payments p where p.quote_id=q.id),0)
       -coalesce((select sum(cn.total_ttc) from quotes cn where cn.organization_id=q.organization_id
         and cn.reverses_document_id=q.id and cn.document_type='credit_note'
         and lower(coalesce(cn.status,'')) not in ('draft','brouillon','canceled','cancelled','annulé','annule','void','deleted')),0))),0)::numeric total
@@ -2818,7 +2797,8 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     try{
       const {accountingReportPdf}=await import('../services/accounting-report.js');
       const x=await accountingReportPdf(r.auth!.organizationId,aid,year);
-      return reply.header('Content-Type','application/pdf').header('Cache-Control','no-store').header('Content-Disposition',`inline; filename="export-comptable-${year}.pdf"`).send(x.buffer);
+      assertValidPdfBuffer(x.buffer);
+      return reply.header('Content-Type','application/pdf').header('Content-Length',String(x.buffer.length)).header('Cache-Control','no-store').header('Content-Disposition',`inline; filename="export-comptable-${year}.pdf"`).send(x.buffer);
     }catch(e:any){
       if(e?.message==='NOT_FOUND')return reply.code(404).send({error:'NOT_FOUND'});
       if(/soffice|libreoffice/i.test(String(e?.message||'')))return reply.code(503).send({error:'PDF_CONVERSION_UNAVAILABLE',message:'LibreOffice est requis pour générer ce PDF.'});

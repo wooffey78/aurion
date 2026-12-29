@@ -11,6 +11,7 @@ import { renderDocument, findSoffice, TEMPLATE_FIELDS } from '../services/docume
 import { DOCUMENT_STYLES, DOCUMENT_STYLE_IDS, DEFAULT_DOCUMENT_STYLE, isDocumentStyle } from '../services/document-styles.js';
 import { extractText, parseBordereau, matchCatalogItems } from '../services/bordereau-parser.js';
 import AdmZip from 'adm-zip';
+import { assertValidPdfBuffer, validatePdfBuffer } from '../services/pdf-integrity.js';
 import { execFileSync } from 'node:child_process';
 
 /** Activité courante (en-tête x-aurion-activity-id) — identique au reste des routes métier. */
@@ -216,9 +217,11 @@ export async function documentsRoutes(app:FastifyInstance){
   try{
    const d=await renderDocument(request.auth.organizationId,id,type);
    const buf=await readPrivateObject(String((d.keys as any)[ext]));
+   if(ext==='pdf')assertValidPdfBuffer(buf); // jamais de PDF blanc/tronqué servi
+   if(!buf.length)throw new Error('DOCUMENT_INVALID:empty');
    const download=ext!=='pdf'||request.query?.download==='1';   // PDF : aperçu dans le navigateur ; DOCX/ODT : téléchargement
    const name=String(d.row.number||type).replace(/[^A-Za-z0-9_-]/g,'_');
-   return reply.header('Content-Type',contentType('.'+ext)).header('Content-Disposition',`${download?'attachment':'inline'}; filename="${name}.${ext}"`).header('Cache-Control','no-store').header('Content-Security-Policy',"frame-ancestors 'self'").send(buf);
+   return reply.header('Content-Type',contentType('.'+ext)).header('Content-Length',String(buf.length)).header('X-Content-Type-Options','nosniff').header('Content-Disposition',`${download?'attachment':'inline'}; filename="${name}.${ext}"`).header('Cache-Control','no-store').header('Content-Security-Policy',"frame-ancestors 'self'").send(buf);
   }catch(e:any){
    if(e?.message==='NOT_FOUND')return reply.code(404).send({error:'NOT_FOUND',message:'Document introuvable.'});
    request.log.error({err:e},'document generation failed');
@@ -233,10 +236,10 @@ export async function documentsRoutes(app:FastifyInstance){
  app.get('/documents/invoices/:id.odt',async(r,reply)=>generated(r,reply,'invoice',(r.params as any).id,'odt'));
  app.get('/documents/credit-notes/:id.pdf',async(r,reply)=>{
    const id=String((r.params as any).id),org=r.auth!.organizationId;
-   try{const x=await quotePdf(org,id);if(x.row.document_type!=='credit_note')return reply.code(404).send({error:'NOT_FOUND'});return reply.header('Content-Type','application/pdf').header('Content-Disposition',`inline; filename="avoir-${String(x.row.number||id).replace(/[^A-Za-z0-9_-]/g,'_')}.pdf"`).send(x.buffer)}
+   try{const x=await quotePdf(org,id);if(x.row.document_type!=='credit_note')return reply.code(404).send({error:'NOT_FOUND'});assertValidPdfBuffer(x.buffer);return reply.header('Content-Type','application/pdf').header('Content-Length',String(x.buffer.length)).header('Cache-Control','no-store').header('Content-Disposition',`inline; filename="avoir-${String(x.row.number||id).replace(/[^A-Za-z0-9_-]/g,'_')}.pdf"`).send(x.buffer)}
    catch(error:any){if(error?.message==='NOT_FOUND')return reply.code(404).send({error:'NOT_FOUND'});throw error}
  });
- app.get('/documents/clients/:id.pdf',async(r,reply)=>{let x:any;try{x=await clientPdf(r.auth!.organizationId,(r.params as any).id)}catch(e:any){if(e?.message==='NOT_FOUND')return reply.code(404).send({error:'NOT_FOUND',message:'Client introuvable.'});throw e}reply.header('Content-Type','application/pdf').header('Content-Disposition',`inline; filename="fiche-client-${x.row.id}.pdf"`).send(x.buffer)});
+ app.get('/documents/clients/:id.pdf',async(r,reply)=>{let x:any;try{x=await clientPdf(r.auth!.organizationId,(r.params as any).id)}catch(e:any){if(e?.message==='NOT_FOUND')return reply.code(404).send({error:'NOT_FOUND',message:'Client introuvable.'});throw e}assertValidPdfBuffer(x.buffer);reply.header('Content-Type','application/pdf').header('Content-Length',String(x.buffer.length)).header('Cache-Control','no-store').header('Content-Disposition',`inline; filename="fiche-client-${x.row.id}.pdf"`).send(x.buffer)});
  app.get('/documents/export-all.zip',async(r,reply)=>{
    // Lot 3 P0 — export ZIP honnête : aucun échec silencieux (chaque échec est listé
    // dans erreurs-export.json + manifest), empreintes via createHash importé (ESM,
@@ -266,6 +269,7 @@ export async function documentsRoutes(app:FastifyInstance){
        }else{
          buffer=(await quotePdf(org,d.id)).buffer;
        }
+       assertValidPdfBuffer(buffer);
        addFile(`${folder}/${safeName(d.number||d.id)}-${String(d.id).slice(0,8)}.pdf`,buffer);quotesIncluded++;
      }catch(e:any){failures.push({kind:'document',id:String(d.id),name:String(d.number||''),error:String(e?.message||e)});}
    }
@@ -273,7 +277,7 @@ export async function documentsRoutes(app:FastifyInstance){
    const activities=(await query('select id,name from activities where organization_id=$1 and active=true order by created_at',[org])).rows;
    const year=Number((r.query as any)?.year)||new Date().getFullYear();
    for(const a of activities){
-     try{const {accountingReportPdf}=await import('../services/accounting-report.js');const x=await accountingReportPdf(org,a.id,year);addFile(`comptabilite/${safeName(a.name||a.id)}-${String(a.id).slice(0,8)}/comptabilite-${year}.pdf`,x.buffer);accountingIncluded++;}
+     try{const {accountingReportPdf}=await import('../services/accounting-report.js');const x=await accountingReportPdf(org,a.id,year);assertValidPdfBuffer(x.buffer);addFile(`comptabilite/${safeName(a.name||a.id)}-${String(a.id).slice(0,8)}/comptabilite-${year}.pdf`,x.buffer);accountingIncluded++;}
      catch(e:any){failures.push({kind:'accounting',id:String(a.id),name:String(a.name||''),error:String(e?.message||e)});}
    }
    const company=(await query('select id,name,activity,custom_activity,siren,siret,legal_form,address,postal_code,city,website,configuration_data,configuration_incomplete,created_at,updated_at from organizations where id=$1',[org])).rows[0]||{};
@@ -289,6 +293,7 @@ export async function documentsRoutes(app:FastifyInstance){
      if(!key)return false;
      try{
        const bytes=await readPrivateObject(String(key));
+       if(archiveName.toLowerCase().endsWith('.pdf')&&!validatePdfBuffer(bytes).valid)throw new Error('PDF_INVALID:stored_object');
        addFile(archiveName,bytes);
        if(docId){fileHashes.set(String(docId),createHash('sha256').update(bytes).digest('hex'));includedStored.add(String(docId));}
        return true;

@@ -15,9 +15,12 @@ test('dashboard summary executes independent reads concurrently without changing
   assert.match(summary, /documentForecastEntries\(org,aid\)/);
   assert.match(summary, /freeAccessResult/);
   assert.match(summary, /p\.amount::numeric amount_ttc/);
-  assert.match(summary, /not exists\(select 1 from invoice_payments p2 where p2\.quote_id=q\.id\)/);
-  assert.match(summary, /paymentsTtcMonth:Number\(cashMonthResult\.rows\[0\]\?\.payments_ttc\|\|0\)/);
-  assert.match(summary, /refundsTtcMonth:Number\(cashMonthResult\.rows\[0\]\?\.refunds_ttc\|\|0\)/);
+  // Lot 1 — encaissé = paiements datés prouvés uniquement : aucun fallback
+  // « facture payée sans ligne » (amount_paid) dans le résumé.
+  assert.doesNotMatch(summary, /not exists\(select 1 from invoice_payments p2 where p2\.quote_id=q\.id\)/);
+  assert.match(summary, /paiements datés prouvés uniquement/);
+  assert.match(summary, /paymentsTtcMonth:roundToCent\(cashMonthResult\.rows\[0\]\?\.payments_ttc\)/);
+  assert.match(summary, /refundsTtcMonth:roundToCent\(cashMonthResult\.rows\[0\]\?\.refunds_ttc\)/);
   assert.match(summary, /r\.paid_at>=date_trunc\('month',current_timestamp\)/);
   for (const field of ['tickets:', 'unpaidCount:', 'unpaidTotal:', 'paymentsTtcMonth:', 'refundsTtcMonth:', 'forecastEntries:', 'fourthReminderCount:', 'upcomingAppointments:', 'forecast,', 'subscription:freeAccess?null:sub', 'warranty:', 'trialDaysLeft:freeAccess?0:trialDaysLeft,journal']) {
     assert.ok(summary.includes(field), `dashboard summary response contract must retain ${field}`);
@@ -26,7 +29,8 @@ test('dashboard summary executes independent reads concurrently without changing
 
 test('monthly accounting executes independent invoice, entry, expense, and refund queries concurrently', () => {
   // Notes de frais et remboursements émis sont des flux indépendants, exécutés ensemble.
-  assert.match(accounting, /const \[inv,ent,exp,refunds\]=await Promise\.all\(\[query\(/);
+  // Lot 1 — la requête legacy non rapproché rejoint le même Promise.all.
+  assert.match(accounting, /const \[inv,ent,exp,refunds,legacy\]=await Promise\.all\(\[query\(/);
   assert.match(accounting, /from expense_reports where organization_id=\$1 and activity_id=\$2/);
   assert.match(accounting, /from invoice_refunds r join quotes cn/);
   assert.match(accounting, /query\(\x60select to_char\(date_trunc\('month',entry_date\)/);
