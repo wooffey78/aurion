@@ -12,7 +12,7 @@ const passkeyChoiceKey=email=>'aurion.passkey.choice:'+String(email||'').trim().
 async function enableMobilePasskey(){
   const o=await api.webauthnRegisterOptions();
   const selection=Object.assign({},o.authenticatorSelection||{},{authenticatorAttachment:'platform',residentKey:'required',userVerification:'required'});
-  const cred=await navigator.credentials.create({publicKey:{challenge:dec(o.challenge),rp:o.rp,user:{id:dec(o.user.id),name:o.user.name,displayName:o.user.displayName},pubKeyCredParams:o.pubKeyCredParams,authenticatorSelection:selection,timeout:o.timeout,attestation:o.attestation}});
+  const cred=await navigator.credentials.create({publicKey:{challenge:dec(o.challenge),rp:o.rp,user:{id:dec(o.user.id),name:o.user.name,displayName:o.user.displayName},pubKeyCredParams:o.pubKeyCredParams,authenticatorSelection:selection,timeout:o.timeout,attestation:o.attestation,excludeCredentials:(o.excludeCredentials||[]).map(c=>({type:'public-key',id:dec(c.id),transports:c.transports||[]}))}});
   if(!cred)throw new Error('La création de la clé d’accès a été annulée.');
   await api.webauthnRegisterVerify({response:{clientDataJSON:b64u(cred.response.clientDataJSON),attestationObject:b64u(cred.response.attestationObject),transports:cred.response.getTransports?.()||[]}});
 }
@@ -31,7 +31,7 @@ function stopConditionalPasskey(){
 }
 async function startConditionalPasskeyLogin(emailInput,status,error){
   stopConditionalPasskey();
-  if(!isMobileDevice()||!await supportsConditionalPasskeys())return;
+  if(!await supportsConditionalPasskeys())return;
   const controller=new AbortController();
   conditionalController=controller;
   emailInput.autocomplete='username webauthn';
