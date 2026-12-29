@@ -5,6 +5,7 @@ import{renderMailbox}from'../mailbox.js';
 import{renderDataImport}from'../data-import.js';
 import{detectCompany,isOutOfScopeCompany,OWNER_SCOPE_REFUSAL,buildProposals,renderProposals,renderCompanyChoices,renderEstablishmentsNote}from'../../core/company-detect.js';
 import{storageSection,bindStorage}from'./storage.js';
+import{MODULE_MATRIX}from'../../core/navigation.js';
 
 const F=(id,label,val='',extra='')=>`<label class="field"><span>${label}</span><input id="${id}" value="${e(val)}" ${extra}${/placeholder=/.test(extra)?'':` placeholder="Saisissez ${e(label.toLowerCase())}…"`}></label>`;
 const v=(m,id)=>m.querySelector('#'+id)?.value.trim()??'';
@@ -18,7 +19,18 @@ const CONFIGURATION_QUESTIONS=[
   ['support','Fonctions SAV','Afficher les fonctions SAV lorsqu’elles sont pertinentes.'],
   ['agenda','Agenda','Afficher l’agenda et ses fonctions dans Aurion.'],
   ['accounting','Comptabilité et trésorerie','Afficher la comptabilité et la trésorerie dans l’espace de travail.'],
+  ['chantiers','Chantiers','Suivre les chantiers et leur rentabilité réelle.'],
+  ['warranty','Garanties','Suivre les garanties et le SAV.'],
+  ['time','Temps passé','Mesurer le temps passé par intervention (fiche client).'],
+  ['portal','Portail client','Proposer un portail client (acceptation de devis en ligne).'],
+  ['einvoice','Facturation électronique','Préparer la facturation électronique depuis la facture.'],
+  ['forecast','Prévisionnel','Activer l’horizon de facturation prévisionnel.'],
+  ['maintenance','Contrats d’entretien — à venir','À venir : aucun écran disponible pour le moment, activation impossible.'],
+  ['device','Appareils et véhicules — à venir','À venir : aucun écran disponible pour le moment, activation impossible.'],
 ];
+const COMING_SOON_QUESTIONS=new Set(['maintenance','device']);
+const FISCAL_NATURES=[['vente_bic','Vente de marchandises (BIC)'],['services_bic','Prestations de services commerciales ou artisanales (BIC)'],['services_bnc','Autres prestations de services / profession libérale (BNC)'],['services_bnc_cipav','Profession libérale réglementée CIPAV (BNC)'],['specific','Activité à règles spécifiques']];
+const fiscalNatureLabel=a=>{const found=FISCAL_NATURES.find(([code])=>code===a?.fiscal_nature);return found?`${found[1]}${a.fiscal_nature_confirmed_at?' · confirmée':' · à confirmer'}`:'Nature BIC/BNC à confirmer'};
 const configurationValue=(q,key)=>q?.[key]==='Oui'||q?.[key]==='Non'?q[key]:'';
 
 const settingsCompleteness=(c={})=>{
@@ -32,18 +44,20 @@ const configurationSection=()=>{
     ['Fonctions commerciales',[CONFIGURATION_QUESTIONS[0]]],
     ['Pilotage',[CONFIGURATION_QUESTIONS[1],CONFIGURATION_QUESTIONS[2],CONFIGURATION_QUESTIONS[5]]],
     ['Organisation',[CONFIGURATION_QUESTIONS[3],CONFIGURATION_QUESTIONS[4]]],
+    ['Fonctions avancées',CONFIGURATION_QUESTIONS.slice(6)],
   ];
   return `<section class="panel stack settings-section" id="settings-configuration" data-settings-text="configuration fonctions commerciales pilotage organisation pièces stock cotisations sav agenda comptabilité trésorerie">
     <div class="section-title"><div><h2>3 · Configuration fonctionnelle</h2><small>Ces choix sont définis une seule fois pour l’entreprise et réutilisés par les modules.</small></div><span class="pill">Configuration</span></div>
-    <form id="configuration-form">${groups.map(([title,items])=>`<section class="settings-group"><div class="section-title"><h3>${e(title)}</h3></div><div class="grid-2">${items.map(([key,label,help])=>`<label class="field"><span>${e(label)}</span><select name="q-${e(key)}"><option value="">Votre choix</option><option value="Oui" ${configurationValue(q,key)==='Oui'?'selected':''}>Oui</option><option value="Non" ${configurationValue(q,key)==='Non'?'selected':''}>Non</option></select><small class="help">${e(help)}</small></label>`).join('')}</div></section>`).join('')}
+    <form id="configuration-form">${groups.map(([title,items])=>`<section class="settings-group"><div class="section-title"><h3>${e(title)}</h3></div><div class="grid-2">${items.map(([key,label,help])=>`<label class="field"><span>${e(label)}</span><select name="q-${e(key)}" ${COMING_SOON_QUESTIONS.has(key)?'disabled aria-disabled="true"':''}><option value="">${COMING_SOON_QUESTIONS.has(key)?'À venir':'Votre choix'}</option><option value="Oui" ${configurationValue(q,key)==='Oui'?'selected':''}>Oui</option><option value="Non" ${configurationValue(q,key)==='Non'?'selected':''}>Non</option></select><small class="help">${e(help)}</small></label>`).join('')}</div></section>`).join('')}
       <div class="settings-savebar"><span class="settings-state" id="configuration-state">Aucune modification</span><div class="button-row"><button class="btn secondary" type="button" id="configuration-reset">Annuler</button><button class="btn primary" type="submit">Enregistrer la configuration</button></div></div>
     </form>
+    <div class="stack"><h3>Modules et écrans</h3><p class="help">Chaque module activable conduit à un écran existant. Les modules « à venir » n’ont pas encore d’écran et ne peuvent pas être activés.</p>${MODULE_MATRIX.map(m=>`<div class="list-row"><div><b>${e(m.label)}</b><small>${e(m.description)}</small></div><span class="pill">${m.availability==='available'?'Écran : '+e(m.view):'À venir'}</span></div>`).join('')}</div>
   </section>`;
 };
 
 const renderContributions=(rows=[])=>!rows.length
   ?'<div class="empty">Aucune cotisation détaillée détectée pour cette forme juridique.</div>'
-  :`<div class="section-title"><h3>Cotisations détectées</h3><span class="pill">Automatique</span></div>${rows.map(r=>`<div class="fiscal-contribution-row"><div><b>${e(r.name)}</b><small>${e(r.basis||'')} · ${e(r.source||'')}</small></div><strong>${r.rate===null||r.rate===undefined?'Selon le revenu / la rémunération':rateLabel(r.rate)}</strong></div>`).join('')}`;
+  :`<div class="section-title"><h3>Cotisations détectées</h3><span class="pill">Automatique</span></div>${rows.map(r=>`<div class="fiscal-contribution-row"><div><b>${e(r.name)}</b><small>${e(r.basis||'')} · ${e(r.source||'')}</small></div><strong>${r.rate===null||r.rate===undefined?'Selon le revenu / la rémunération':Number(r.rate).toLocaleString('fr-FR',{maximumFractionDigits:4})+' %'}</strong></div>`).join('')}`;
 
 const manualInput=(id,label,placeholder,extra='')=>`<label class="field"><span>${label}</span><input id="${id}" placeholder="${placeholder}" ${extra}></label>`;
 
@@ -74,7 +88,9 @@ const activityForm=(a={},profiles=[])=>{
     <div class="notice"><b>Identité juridique : ${e(S.company?.legal_form||a.legal_form||'À détecter')}</b><small>Renseignée une seule fois dans « Entreprise » et réutilisée automatiquement ici.</small></div>
   </div>
   <section class="settings-subsection" data-settings-text="fiscalité tva cotisations régime fiscal">
-    <div class="notice fiscal-detection" id="fiscal-detection">La fiscalité est détectée à partir de l’identité juridique et du métier.</div>
+    <div class="notice fiscal-detection" id="fiscal-detection">La fiscalité est détectée à partir de l’identité juridique et du métier. La détection est une proposition : confirmez la nature BIC/BNC ci-dessous, vos taux enregistrés ne seront pas recalculés.</div>
+    <label class="field"><span>Nature de l’activité (BIC / BNC)</span><select id="fiscalNature"><option value="">Votre choix — à confirmer</option>${FISCAL_NATURES.map(([code,label])=>`<option value="${code}" ${a.fiscal_nature===code?'selected':''}>${label}</option>`).join('')}</select><small class="help">Proposition issue de la détection, à confirmer par vous. EasyFixit : prestations BIC · EasyWeb-Dev : prestations BNC.</small></label>
+    <label class="check"><input id="fiscalNatureConfirmed" type="checkbox" ${a.fiscal_nature_confirmed_at?'checked':''}><span> Je confirme cette nature d’activité — ne pas recalculer mes taux de cotisations ni ma TVA</span></label>
     ${contributionBox}
     <div class="grid-2">
       <div>${manualInput('vatRate','TVA %','Selon le régime','type="number" step="0.01" min="0" max="100"')}</div>
@@ -97,7 +113,7 @@ const activityForm=(a={},profiles=[])=>{
 
 const fillActivityValues=(m,a={})=>{
   const set=(id,val)=>{const el=m.querySelector('#'+id);if(el)el.value=val??''};
-  set('name',a.name);set('description',a.description);set('vatRate',a.vat_rate==null?'':rate3(a.vat_rate));set('urssafRate',a.urssaf_rate==null?'':rate3(a.urssaf_rate));set('quoteValidityDays',a.quote_validity_days??30);set('paymentTerms',a.payment_terms);set('insuranceInfo',a.insurance_info);set('mediatorInfo',a.mediator_info);set('legalNotes',a.legal_notes);set('defaultPartCoefficientPercent',a.default_part_coefficient_percent);set('defaultLaborCoefficientPercent',a.default_labor_coefficient_percent);set('marginMinPercent',a.margin_min_percent);
+  set('name',a.name);set('description',a.description);set('fiscalNature',a.fiscal_nature);{const c=m.querySelector('#fiscalNatureConfirmed');if(c)c.checked=Boolean(a.fiscal_nature_confirmed_at)}set('vatRate',a.vat_rate==null?'':rate3(a.vat_rate));set('urssafRate',a.urssaf_rate==null?'':rate3(a.urssaf_rate));set('quoteValidityDays',a.quote_validity_days??30);set('paymentTerms',a.payment_terms);set('insuranceInfo',a.insurance_info);set('mediatorInfo',a.mediator_info);set('legalNotes',a.legal_notes);set('defaultPartCoefficientPercent',a.default_part_coefficient_percent);set('defaultLaborCoefficientPercent',a.default_labor_coefficient_percent);set('marginMinPercent',a.margin_min_percent);
 };
 
 const activityBody=(m,a={})=>{
@@ -119,7 +135,9 @@ const activityBody=(m,a={})=>{
     insuranceInfo:value('insuranceInfo')||null,
     mediatorInfo:value('mediatorInfo')||null,
     legalNotes:value('legalNotes')||null,
-    autoFiscalDetect:!((vat?.dataset.manualEdited==='true')||(social?.dataset.manualEdited==='true')),
+    fiscalNature:m.querySelector('#fiscalNature')?.value||null,
+    fiscalNatureConfirmed:Boolean(m.querySelector('#fiscalNatureConfirmed')?.checked&&m.querySelector('#fiscalNature')?.value),
+    autoFiscalDetect:Boolean(m.querySelector('#fiscalNatureConfirmed')?.checked)?false:!((vat?.dataset.manualEdited==='true')||(social?.dataset.manualEdited==='true')),
   };
 };
 
@@ -163,7 +181,7 @@ export const view=()=>{
   ${configurationSection()}
   <section class="panel stack settings-section" id="settings-activities" data-settings-text="activités métiers fiscalité facturation tarification coefficients médiateur médiation consommation mentions légales assurance">
     <div class="section-title"><div><h2>4 · Activités et calculs métier</h2><small>Chaque activité conserve ses paramètres propres ; les informations juridiques de l’entreprise ne sont jamais dupliquées.</small></div><button class="btn secondary" id="add-activity">+ Ajouter une activité</button></div>
-    ${S.activities.map(a=>`<div class="activity-row"><div><b>${e(a.name)}</b><small>${e(a.description||'')} · TVA ${a.vat_rate==null?'—':rateLabel(a.vat_rate)} · Cotisations ${a.urssaf_rate==null?'à configurer':rateLabel(a.urssaf_rate)}</small></div><div class="button-row"><button class="btn ${a.id===getActiveActivity()?'primary':'secondary'} small switch-activity" data-id="${a.id}">${a.id===getActiveActivity()?'Active':'Activer'}</button><button class="btn secondary small edit-activity" data-id="${a.id}">${a.configuration_defined?'Modifier':'Définir'}</button><button class="btn danger small del-activity" data-id="${a.id}">Supprimer</button></div></div>`).join('')||'<div class="empty">Aucune activité configurée.</div>'}
+    ${S.activities.map(a=>`<div class="activity-row"><div><b>${e(a.name)}</b><small>${e(a.description||'')} · ${e(fiscalNatureLabel(a))} · ${a.vat_rate==null?'TVA à confirmer':Number(a.vat_rate)===0?'Franchise en base · TVA 0 %':'TVA '+rateLabel(a.vat_rate)} · Cotisations ${a.urssaf_rate==null?'à configurer':rateLabel(a.urssaf_rate)}</small></div><div class="button-row"><button class="btn ${a.id===getActiveActivity()?'primary':'secondary'} small switch-activity" data-id="${a.id}">${a.id===getActiveActivity()?'Active':'Activer'}</button><button class="btn secondary small edit-activity" data-id="${a.id}">${a.configuration_defined?'Modifier':'Définir'}</button><button class="btn danger small del-activity" data-id="${a.id}">Supprimer</button></div></div>`).join('')||'<div class="empty">Aucune activité configurée.</div>'}
   </section>
   <section class="panel stack settings-section" id="settings-signature" data-settings-text="signature e-mail courriel identité envoi devis factures professionnel">
     <div class="section-title"><div><h2>5 · Signature d’e-mail professionnelle</h2><small>Signature de message, sans valeur de signature électronique juridique. Elle n’est pas ajoutée aux messages de sécurité.</small></div></div>
@@ -209,14 +227,12 @@ export function bind(){
   const markCompanyDirty=(dirty=true)=>{const el=$('#company-state');if(el)el.textContent=dirty?'Modifications non enregistrées':(identityNote?.()||'Aucune modification')};
   const registryFieldMap={name:'#sname',siret:'#ssiret',siren:'#ssiren',legal_form:'#slegal',address:'#saddress',postal_code:'#spostal',city:'#scity',activity:'#sactivity',naf_code:'#snaf',website:'#swebsite',vat_number:'#svat'};
   const currentCompanyValues=()=>Object.fromEntries(Object.entries(registryFieldMap).map(([k,sel])=>[k,$(sel)?.value.trim()||'']));
+  // Lot 3 (point 5) : appliquer une forme juridique depuis le registre ne recalcule
+  // jamais les taux (cotisations/TVA) et n'applique aucun taux par défaut. La
+  // proposition fiscale se confirme dans Activités → nature BIC/BNC.
   const applyFiscalFromLegalForm=async legalForm=>{
-    const currentActivity=S.activities.find(activity=>activity.id===getActiveActivity())||S.activities[0];
-    if(!legalForm||!currentActivity)return;
-    try{
-      const fiscal=await api.detectFiscal({legalForm,name:currentActivity.name||'',description:currentActivity.description||'',profileCode:currentActivity.profile_code,nafCode:S.company?.configuration_data?.naf_code||''});
-      const updated=await api.updateActivity(currentActivity.id,{name:currentActivity.name,description:currentActivity.description||'',legalForm,urssafRate:String(fiscal.socialRate??currentActivity.urssaf_rate??0),vatRate:Number(fiscal.vatRate??currentActivity.vat_rate??20),autoFiscalDetect:true,profileCode:currentActivity.profile_code});
-      S.activities=S.activities.map(activity=>activity.id===currentActivity.id?{...activity,...updated}:activity);
-    }catch(error){toast('La mise à jour fiscale automatique a échoué : '+(error?.message||error),'error')}
+    if(!legalForm)return;
+    toast('Forme juridique appliquée. Vérifiez et confirmez la nature BIC/BNC dans Activités : vos taux enregistrés sont inchangés.','info');
   };
   const applyRegistryField=(key,value)=>{
     const el=$(registryFieldMap[key]);if(!el)return;
@@ -267,9 +283,9 @@ export function bind(){
     configurationForm.addEventListener('change',syncState);
     $('#configuration-reset')?.addEventListener('click',()=>{for(const [k,v] of initial.entries()){const el=configurationForm.querySelector(`[name="${k}"]`);if(el)el.value=v}syncState()});
     configurationForm.addEventListener('submit',async ev=>{
-      ev.preventDefault();const q={};CONFIGURATION_QUESTIONS.forEach(([key])=>{q[key]=configurationForm.querySelector(`select[name="q-${key}"]`)?.value||''});
+      ev.preventDefault();const q={...(S.company?.configuration_data?.questionnaire||{})};CONFIGURATION_QUESTIONS.forEach(([key])=>{if(COMING_SOON_QUESTIONS.has(key))return;q[key]=configurationForm.querySelector(`select[name="q-${key}"]`)?.value||''});
       const configurationData={...(S.company?.configuration_data||{}),questionnaire:q,completed:true};
-      try{const updated=await api.updateOrganization({name:S.company.name||'Mon entreprise',activity:S.company.activity||'À configurer',customActivity:S.company.custom_activity||'',siret:String(S.company.siret||'').replace(/\D/g,''),siren:String(S.company.siren||'').replace(/\D/g,''),legalForm:S.company.legal_form||'',address:S.company.address||'',postalCode:S.company.postal_code||'',city:S.company.city||'',website:S.company.website||'',configurationData,configurationIncomplete:false});S.company=updated;toast('Configuration enregistrée dans Paramètres.','success');await hooks.refresh('settings')}catch(x){toast(x.message,'error')}
+      try{const updated=await api.updateOrganization({name:S.company.name||'Mon entreprise',activity:S.company.activity||'À configurer',customActivity:S.company.custom_activity||'',siret:String(S.company.siret||'').replace(/\D/g,''),siren:String(S.company.siren||'').replace(/\D/g,''),legalForm:S.company.legal_form||'',address:S.company.address||'',postalCode:S.company.postal_code||'',city:S.company.city||'',website:S.company.website||'',configurationData,configurationIncomplete:false});S.company=updated;for(const m of MODULE_MATRIX){if(m.availability!=='available'||!m.questionnaire)continue;const answer=q[m.questionnaire];if(answer==='Oui'||answer==='Non'){try{await api.setModule(m.key,answer==='Oui')}catch{}}}toast('Configuration enregistrée dans Paramètres.','success');await hooks.refresh('settings')}catch(x){toast(x.message,'error')}
     });
   }
 
