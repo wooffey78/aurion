@@ -165,8 +165,8 @@ export async function renderDocument(organizationId:string,quoteId:string,type:'
    // Objet invalide => régénération d'une NOUVELLE version, ancienne conservée.
    try{
     const [cachedPdf,cachedDocx,cachedOdt]=await Promise.all([readPrivateObject(g.pdf_key),readPrivateObject(g.docx_key),readPrivateObject(g.odt_key)]);
-    if(validatePdfBuffer(cachedPdf).valid&&isValidZipBuffer(cachedDocx)&&isValidZipBuffer(cachedOdt))
-      const cachedStatus=g.template_id?'custom-applied':'native';return {id:g.id,keys:{docx:g.docx_key,odt:g.odt_key,pdf:g.pdf_key},row:data.row,templateApplied:cachedStatus==='custom-applied',templatePdf:cachedStatus==='custom-applied',templateStatus:cachedStatus,formatSources:{docx:cachedStatus==='custom-applied'?'custom':'native',odt:cachedStatus==='custom-applied'?'custom':'native',pdf:cachedStatus==='custom-applied'?'custom':'native'}};
+    if(validatePdfBuffer(cachedPdf).valid&&isValidZipBuffer(cachedDocx)&&isValidZipBuffer(cachedOdt)){
+      const cachedStatus=g.template_id?'custom-applied':'native';return {id:g.id,keys:{docx:g.docx_key,odt:g.odt_key,pdf:g.pdf_key},row:data.row,templateApplied:cachedStatus==='custom-applied',templatePdf:cachedStatus==='custom-applied',templateStatus:cachedStatus,formatSources:{docx:cachedStatus==='custom-applied'?'custom':'native',odt:cachedStatus==='custom-applied'?'custom':'native',pdf:cachedStatus==='custom-applied'?'custom':'native'}};}
    }catch{ /* objet illisible : régénérer ci-dessous, ne jamais servir le cache */ }
   }}
  const base=`${(data.row.number||type).replace(/[^A-Za-z0-9_-]/g,'_')}-${Date.now()}`;
