@@ -166,7 +166,7 @@ export async function renderDocument(organizationId:string,quoteId:string,type:'
    try{
     const [cachedPdf,cachedDocx,cachedOdt]=await Promise.all([readPrivateObject(g.pdf_key),readPrivateObject(g.docx_key),readPrivateObject(g.odt_key)]);
     if(validatePdfBuffer(cachedPdf).valid&&isValidZipBuffer(cachedDocx)&&isValidZipBuffer(cachedOdt))
-      return {id:g.id,keys:{docx:g.docx_key,odt:g.odt_key,pdf:g.pdf_key},row:data.row};
+      const cachedStatus=g.template_id?'custom-applied':'native';return {id:g.id,keys:{docx:g.docx_key,odt:g.odt_key,pdf:g.pdf_key},row:data.row,templateApplied:cachedStatus==='custom-applied',templatePdf:cachedStatus==='custom-applied',templateStatus:cachedStatus,formatSources:{docx:cachedStatus==='custom-applied'?'custom':'native',odt:cachedStatus==='custom-applied'?'custom':'native',pdf:cachedStatus==='custom-applied'?'custom':'native'}};
    }catch{ /* objet illisible : régénérer ci-dessous, ne jamais servir le cache */ }
   }}
  const base=`${(data.row.number||type).replace(/[^A-Za-z0-9_-]/g,'_')}-${Date.now()}`;
@@ -192,6 +192,7 @@ export async function renderDocument(organizationId:string,quoteId:string,type:'
  // PDF de conversion invalide/vide : repli natif explicite, jamais stocké tel quel.
  let pdfFromTemplate=!!tpl&&existsSync(pdf)&&validatePdfBuffer(await fs.readFile(pdf).catch(()=>Buffer.alloc(0))).valid;
  if(tpl&&existsSync(pdf)&&!pdfFromTemplate)await fs.rm(pdf,{force:true});
+ const formatSources={docx:existsSync(docx)?'custom':'native',odt:existsSync(odt)?'custom':'native',pdf:pdfFromTemplate?'custom':'native'} as const;
  if(!existsSync(docx)||!isValidZipBuffer(await fs.readFile(docx).catch(()=>Buffer.alloc(0))))await fs.writeFile(docx,await buildDocx(data.model));
  if(!existsSync(odt)||!isValidZipBuffer(await fs.readFile(odt).catch(()=>Buffer.alloc(0))))await fs.writeFile(odt,buildOdt(data.model));
  if(!existsSync(pdf))await fs.writeFile(pdf,await buildPdf(data.model));
@@ -204,7 +205,7 @@ export async function renderDocument(organizationId:string,quoteId:string,type:'
  // jamais devenir la version servie depuis le cache.
  assertValidPdfBuffer(await readPrivateObject(keys.pdf));
  await query(`insert into generated_documents(id,organization_id,activity_id,quote_id,document_type,template_id,docx_key,odt_key,pdf_key) values($1,$2,$3,$4,$5,$6,$7,$8,$9)`,[genId,organizationId,data.row.activity_id,quoteId,type,(tpl&&pdfFromTemplate)?tpl.id:null,keys.docx,keys.odt,keys.pdf]);
- return {id:genId,keys,row:data.row,templateApplied:!!tpl,templatePdf:pdfFromTemplate};
+ const templateStatus=!tpl?'native':(pdfFromTemplate?'custom-applied':'custom-native-fallback');return {id:genId,keys,row:data.row,templateApplied:templateStatus==='custom-applied',templatePdf:pdfFromTemplate,templateStatus,formatSources};
 }
 
 function cryptoRandom(){return crypto.randomUUID()}
