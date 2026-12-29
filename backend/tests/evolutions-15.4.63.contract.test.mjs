@@ -68,7 +68,8 @@ test('5 — modèles : cartes plus petites, écarts garantis, scène élargie, a
 test('6 — détail prévisionnel : projections du scénario (plus jamais 0 sans raison)', () => {
   assert.match(forecast, /entriesHt: monthlyEntriesHt \* months,/);
   // 15.4.67 — le panneau Horizon dessine un graphique natif (SVG) à bascule.
-  assert.match(other, /function horizonChartSvg\(p\)/);
+  // Lot 5 (point 11) : les libellés selon régime sont passés au graphique.
+  assert.match(other, /function horizonChartSvg\(p,labels=forecastLabels\(\)\)/);
   assert.match(other, /forecast-chart-wrap/);
   // 15.4.67 — les projections HT du scénario disparaissent ; le graphique SVG de l'horizon
   // les remplace (aucune valeur inventée à l'écran, mêmes bases de calcul).

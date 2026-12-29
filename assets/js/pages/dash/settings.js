@@ -33,9 +33,13 @@ const FISCAL_NATURES=[['vente_bic','Vente de marchandises (BIC)'],['services_bic
 const fiscalNatureLabel=a=>{const found=FISCAL_NATURES.find(([code])=>code===a?.fiscal_nature);return found?`${found[1]}${a.fiscal_nature_confirmed_at?' · confirmée':' · à confirmer'}`:'Nature BIC/BNC à confirmer'};
 const configurationValue=(q,key)=>q?.[key]==='Oui'||q?.[key]==='Non'?q[key]:'';
 
+// Lot 5 (point 15) — complétude de la seule identité légale requise : le site
+// web (facultatif) ne compte plus, et chaque champ inconnu reste « non
+// renseigné », listé nommément, jamais compté comme validé.
+const LEGAL_REQUIRED_FIELDS=[['name','Raison sociale'],['siret','SIRET'],['siren','SIREN'],['legal_form','Forme juridique'],['address','Adresse du siège'],['postal_code','Code postal'],['city','Ville']];
 const settingsCompleteness=(c={})=>{
-  const fields=['name','siret','siren','legal_form','address','postal_code','city','website'];
-  return Math.round(fields.filter(k=>String(c?.[k]??'').trim()).length/fields.length*100);
+  const missing=LEGAL_REQUIRED_FIELDS.filter(([k])=>!String(c?.[k]??'').trim()).map(([,label])=>label);
+  return {percent:Math.round((LEGAL_REQUIRED_FIELDS.length-missing.length)/LEGAL_REQUIRED_FIELDS.length*100),missing};
 };
 
 const configurationSection=()=>{
@@ -84,6 +88,7 @@ const activityForm=(a={},profiles=[])=>{
     <div class="profile-proposals" id="profile-proposals" aria-live="polite"></div>
     ${a.profile_code?`<small class="help">Métier retenu : ${e(originLabel(a.profile_origin))}${a.profile_chosen_at?` · décision du ${e(new Date(a.profile_chosen_at).toLocaleDateString('fr-FR'))}`:''}. Une détection automatique ne modifiera jamais ce choix ; vous pouvez le changer ici à tout moment.</small>`:''}
     ${manualInput('name','Nom de l’activité','Nom donné à cette activité',a.id?'':'required')}
+    <label class="field"><span>E-mail public de l’activité <em class="tag">facultatif</em></span><input id="publicEmail" type="email" maxlength="254" placeholder="contact@exemple.fr" value="${e(a.public_email||'')}"><small class="help">Adresse affichée aux clients (site public, signature). Distincte de l’e-mail de connexion et de l’adresse d’envoi SMTP, qui ne sont jamais exposés par défaut.</small></label>
     ${manualInput('description','Description / métier','Décrivez l’activité avec des mots (ex. réparation de smartphones, plomberie, création de sites web)…')}
     <div class="notice"><b>Identité juridique : ${e(S.company?.legal_form||a.legal_form||'À détecter')}</b><small>Renseignée une seule fois dans « Entreprise » et réutilisée automatiquement ici.</small></div>
   </div>
@@ -113,16 +118,20 @@ const activityForm=(a={},profiles=[])=>{
 
 const fillActivityValues=(m,a={})=>{
   const set=(id,val)=>{const el=m.querySelector('#'+id);if(el)el.value=val??''};
-  set('name',a.name);set('description',a.description);set('fiscalNature',a.fiscal_nature);{const c=m.querySelector('#fiscalNatureConfirmed');if(c)c.checked=Boolean(a.fiscal_nature_confirmed_at)}set('vatRate',a.vat_rate==null?'':rate3(a.vat_rate));set('urssafRate',a.urssaf_rate==null?'':rate3(a.urssaf_rate));set('quoteValidityDays',a.quote_validity_days??30);set('paymentTerms',a.payment_terms);set('insuranceInfo',a.insurance_info);set('mediatorInfo',a.mediator_info);set('legalNotes',a.legal_notes);set('defaultPartCoefficientPercent',a.default_part_coefficient_percent);set('defaultLaborCoefficientPercent',a.default_labor_coefficient_percent);set('marginMinPercent',a.margin_min_percent);
+  set('name',a.name);set('publicEmail',a.public_email||'');set('description',a.description);set('fiscalNature',a.fiscal_nature);{const c=m.querySelector('#fiscalNatureConfirmed');if(c)c.checked=Boolean(a.fiscal_nature_confirmed_at)}set('vatRate',a.vat_rate==null?'':rate3(a.vat_rate));set('urssafRate',a.urssaf_rate==null?'':rate3(a.urssaf_rate));set('quoteValidityDays',a.quote_validity_days??30);set('paymentTerms',a.payment_terms);set('insuranceInfo',a.insurance_info);set('mediatorInfo',a.mediator_info);set('legalNotes',a.legal_notes);set('defaultPartCoefficientPercent',a.default_part_coefficient_percent);set('defaultLaborCoefficientPercent',a.default_labor_coefficient_percent);set('marginMinPercent',a.margin_min_percent);
 };
 
 const activityBody=(m,a={})=>{
   const value=id=>m.querySelector('#'+id)?.value.trim()??'';
   const numOrUndefined=id=>{const raw=value(id);return raw===''?undefined:Number(raw)};
   const vat=m.querySelector('#vatRate'),social=m.querySelector('#urssafRate');
+  const publicEmailValue=value('publicEmail');
   return {
     profileCode:m.querySelector('#profileCode')?.value||a.profile_code||'',
     name:value('name')||a.name||'',
+    // Vide à la création ou inchangé vide : champ omis (aucun canal fantôme).
+    // Vide alors qu'une adresse existait : '' explicite = effacement demandé.
+    publicEmail:publicEmailValue||(a.public_email?'':undefined),
     description:value('description')||a.description||null,
     legalForm:S.company?.legal_form||a.legal_form||null,
     vatRate:numOrUndefined('vatRate')??(a.vat_rate==null?undefined:Number(a.vat_rate)),
@@ -142,9 +151,9 @@ const activityBody=(m,a={})=>{
 };
 
 export const view=()=>{
-  const completeness=settingsCompleteness(S.company||{});
+  const completeness=settingsCompleteness(S.company||{});const completenessPercent=completeness.percent;
   return `<div class="page-head"><div><span class="eyebrow">ENTREPRISE & ACTIVITÉS</span><h1>Paramètres</h1><p>Une information est saisie une seule fois, détectée quand elle est disponible, puis réutilisée partout dans Aurion.</p></div></div>
-  <section class="panel settings-toolbar"><div class="grid-2"><label class="field"><span>Rechercher dans les paramètres</span><input id="settings-search" type="search" placeholder="Entreprise, fiscalité, facturation, tarification…"></label><div class="notice"><b>Identité légale renseignée à ${completeness} %</b><small>Ce taux ne porte que sur l’identité légale. La configuration métier, les options fiscales et la messagerie restent à vérifier séparément.</small></div></div>
+  <section class="panel settings-toolbar"><div class="grid-2"><label class="field"><span>Rechercher dans les paramètres</span><input id="settings-search" type="search" placeholder="Entreprise, fiscalité, facturation, tarification…"></label><div class="notice"><b>Identité légale renseignée à ${completenessPercent} %</b><small>Ce taux ne porte que sur l’identité légale requise${completeness.missing.length?` — non renseigné : ${e(completeness.missing.join(', '))}`:' — aucun champ requis manquant'}. La configuration métier, les options fiscales et la messagerie restent à vérifier séparément. Aurion 15.6.0 · build 15.6.0-r1.</small></div></div>
     <nav class="settings-nav" aria-label="Navigation des paramètres"><button type="button" data-target="settings-company">Entreprise</button><button type="button" data-target="settings-configuration">Configuration</button><button type="button" data-target="settings-data-import">Import de données</button><button type="button" data-target="settings-activities">Activités</button><button type="button" data-target="settings-mailbox">Messagerie & agenda</button><button type="button" data-target="settings-signature">Signature e-mail</button><button type="button" data-target="settings-storage">Stockage</button><button type="button" data-target="settings-logo">Logo</button><button type="button" data-target="settings-account">Compte & sécurité</button><button type="button" data-target="settings-subscription">Abonnement</button></nav>
   </section>
   <section class="panel stack settings-section" id="settings-company" data-settings-text="entreprise informations siren siret adresse code postal ville site web forme juridique naf registre">
@@ -175,32 +184,35 @@ export const view=()=>{
     <div id="data-import-slot"></div>
   </section>
   <section class="panel stack settings-section" id="settings-mailbox" data-settings-text="messagerie agenda compte connexion">
-    <div class="section-title"><div><h2>2 · Messagerie & agenda</h2><small>Les intégrations existantes restent au même endroit, sans recopier l’identité de l’entreprise.</small></div></div>
+    <div class="section-title"><div><h2>2 · Messagerie & agenda</h2><small>Trois mécanismes distincts, à ne pas confondre : <b>SMTP</b> envoie vos devis/factures depuis votre adresse ; le <b>mot de passe d’application</b> remplace votre mot de passe habituel chez certains fournisseurs (validation en 2 étapes requise) ; <b>OAuth Google</b> connecte Google Agenda sans mot de passe. L’état de chacun est indépendant.</small></div></div>
     <div id="mailbox-slot"></div>
   </section>
   ${configurationSection()}
   <section class="panel stack settings-section" id="settings-activities" data-settings-text="activités métiers fiscalité facturation tarification coefficients médiateur médiation consommation mentions légales assurance">
     <div class="section-title"><div><h2>4 · Activités et calculs métier</h2><small>Chaque activité conserve ses paramètres propres ; les informations juridiques de l’entreprise ne sont jamais dupliquées.</small></div><button class="btn secondary" id="add-activity">+ Ajouter une activité</button></div>
-    ${S.activities.map(a=>`<div class="activity-row"><div><b>${e(a.name)}</b><small>${e(a.description||'')} · ${e(fiscalNatureLabel(a))} · ${a.vat_rate==null?'TVA à confirmer':Number(a.vat_rate)===0?'Franchise en base · TVA 0 %':'TVA '+rateLabel(a.vat_rate)} · Cotisations ${a.urssaf_rate==null?'à configurer':rateLabel(a.urssaf_rate)}</small></div><div class="button-row"><button class="btn ${a.id===getActiveActivity()?'primary':'secondary'} small switch-activity" data-id="${a.id}">${a.id===getActiveActivity()?'Active':'Activer'}</button><button class="btn secondary small edit-activity" data-id="${a.id}">${a.configuration_defined?'Modifier':'Définir'}</button><button class="btn danger small del-activity" data-id="${a.id}">Supprimer</button></div></div>`).join('')||'<div class="empty">Aucune activité configurée.</div>'}
+    ${S.activities.map(a=>`<div class="activity-row"><div><b>${e(a.name)}</b><small>${e(a.description||'')} · ${e(fiscalNatureLabel(a))} · ${a.vat_rate==null?'TVA à confirmer':Number(a.vat_rate)===0?'Franchise en base · TVA 0 %':'TVA '+rateLabel(a.vat_rate)} · Cotisations ${a.urssaf_rate==null?'à configurer':rateLabel(a.urssaf_rate)}${a.public_email?` · E-mail public : ${e(a.public_email)}`:' · E-mail public : non renseigné'}</small></div><div class="button-row"><button class="btn ${a.id===getActiveActivity()?'primary':'secondary'} small switch-activity" data-id="${a.id}">${a.id===getActiveActivity()?'Active':'Activer'}</button><button class="btn secondary small edit-activity" data-id="${a.id}">${a.configuration_defined?'Modifier':'Définir'}</button><button class="btn danger small del-activity" data-id="${a.id}">Supprimer</button></div></div>`).join('')||'<div class="empty">Aucune activité configurée.</div>'}
   </section>
   <section class="panel stack settings-section" id="settings-signature" data-settings-text="signature e-mail courriel identité envoi devis factures professionnel">
     <div class="section-title"><div><h2>5 · Signature d’e-mail professionnelle</h2><small>Signature de message, sans valeur de signature électronique juridique. Elle n’est pas ajoutée aux messages de sécurité.</small></div></div>
-    <form id="email-signature-form" class="stack">
+    <form id="email-signature-form" class="stack" aria-busy="true">
+      <fieldset id="signature-fieldset" disabled>
       <label class="check"><input id="signature-enabled" type="checkbox" checked> Ajouter la signature aux e-mails concernés</label>
       <div class="grid-2">${F('signature-first','Prénom','')}${F('signature-last','Nom','')}</div>
       <div class="grid-2">${F('signature-role','Fonction','')}${F('signature-company','Entreprise',S.company?.name||'')}</div>
-      <div class="grid-2">${F('signature-email-phone','Téléphone','')}${F('signature-website','Site web','https://exemple.fr')}</div>
+      <div class="grid-2">${F('signature-email-phone','Téléphone','')}${F('signature-website','Site web','','placeholder="https://votre-site.fr"')}</div>
+      <label class="field"><span>E-mail public de l’activité active</span><input id="signature-public-email" type="email" maxlength="254" placeholder="contact@exemple.fr"><small class="help">Affiché dans la signature et sur le site public de cette activité. Ce n’est ni votre e-mail de connexion, ni votre adresse d’envoi SMTP.</small></label>
       ${F('signature-address','Adresse','')}
       <label class="field"><span>Mentions complémentaires (une par ligne)</span><textarea id="signature-extra" rows="3" maxlength="600" placeholder="Mentions ou liens complémentaires"></textarea></label>
       <div class="grid-2"><label class="check"><input id="signature-quotes" type="checkbox" checked> Sur les e-mails de devis</label><label class="check"><input id="signature-invoices" type="checkbox" checked> Sur les e-mails de factures et relances</label><label class="check"><input id="signature-professional" type="checkbox" checked> Sur les e-mails professionnels</label></div>
       <div class="button-row"><button type="submit" class="btn primary">Enregistrer la signature</button><button type="button" class="btn secondary" id="signature-disable">Désactiver la signature</button></div>
       <p id="signature-state" class="help" role="status" aria-live="polite">Chargement de la signature…</p>
-      <div class="notice"><b>Aperçu texte</b><pre id="signature-preview" class="pre-wrap-anywhere"></pre><small>Les versions texte et HTML sont produites côté serveur à partir de champs échappés. Le logo n’est pas inséré dans les e-mails tant que la couche d’envoi ne prend pas en charge un CID public/embarqué sûr.</small></div>
+      <div class="notice"><b>Aperçu texte</b><pre id="signature-preview" class="pre-wrap-anywhere">Chargement de la signature…</pre><small>Les versions texte et HTML sont produites côté serveur à partir de champs échappés. Si un logo est enregistré pour l’activité active (ou, à défaut, pour l’entreprise), il est joint aux e-mails HTML ; l’aperçu texte ci-dessus reflète les champs persistés.</small></div>
+      </fieldset>
     </form>
   </section>
   ${storageSection()}
   <section class="panel stack settings-section" id="settings-account" data-settings-text="compte sécurité connexion mot de passe biométrie"><div class="section-title"><div><h2>6 · Compte & sécurité</h2><small>Les informations personnelles restent gérées dans leur espace dédié ; aucun doublon n’est créé ici.</small></div></div><div class="button-row"><button type="button" class="btn secondary" data-go="account">Ouvrir Compte & sécurité</button></div></section>
-  <section class="panel stack settings-section" id="settings-subscription" data-settings-text="abonnement paiement offre formule facturation compte"><div class="section-title"><div><h2>7 · Abonnement</h2><small>La gestion de l’offre et des paiements reste centralisée dans Compte.</small></div></div><div class="button-row"><button type="button" class="btn secondary" data-go="account">Ouvrir l’abonnement</button></div></section>`;
+  <section class="panel stack settings-section" id="settings-subscription" data-settings-text="abonnement paiement offre formule facturation compte stripe tiime"><div class="section-title"><div><h2>7 · Abonnement et intégrations</h2><small>La gestion de l’offre reste centralisée dans Compte. <b>Stripe</b>, lorsqu’il est configuré, concerne uniquement le paiement de l’abonnement Aurion — pas l’encaissement de vos factures clients. <b>Tiime</b> (facturation électronique) n’est actif que si sa connexion est configurée et vérifiée par l’administration ; aucun badge ne le présente comme opérant par défaut.</small></div></div><div class="button-row"><button type="button" class="btn secondary" data-go="account">Ouvrir l’abonnement</button></div></section>`;
 };
 
 export function bind(){
@@ -215,11 +227,14 @@ export function bind(){
   renderMailbox($('#mailbox-slot'),{companyName:S.company?.name||'',onChange:async()=>{S.mail=await api.mailStatus().catch(()=>S.mail)}});
   renderDataImport($('#data-import-slot'));
   bindStorage();
-  const signatureFields=['signature-first','signature-last','signature-role','signature-company','signature-email-phone','signature-website','signature-address','signature-extra'];
-  const setSignatureFields=signature=>{const s=signature||{};const pairs={'signature-first':'firstName','signature-last':'lastName','signature-role':'jobTitle','signature-company':'company','signature-email-phone':'phone','signature-website':'website','signature-address':'address','signature-extra':'extra'};for(const [id,key] of Object.entries(pairs)){const el=$('#'+id);if(el)el.value=s[key]||'';}$('#signature-enabled').checked=s.enabled!==false;$('#signature-quotes').checked=s.includeQuotes!==false;$('#signature-invoices').checked=s.includeInvoices!==false;$('#signature-professional').checked=s.includeProfessional!==false;};
-  const signaturePayload=()=>({enabled:$('#signature-enabled').checked,firstName:$('#signature-first').value.trim(),lastName:$('#signature-last').value.trim(),jobTitle:$('#signature-role').value.trim(),company:$('#signature-company').value.trim(),phone:$('#signature-email-phone').value.trim(),website:$('#signature-website').value.trim(),address:$('#signature-address').value.trim(),extra:$('#signature-extra').value,includeQuotes:$('#signature-quotes').checked,includeInvoices:$('#signature-invoices').checked,includeProfessional:$('#signature-professional').checked});
-  Promise.all([api.getEmailSignature(),api.account().catch(()=>({user:{}}))]).then(([result,account])=>{const user=account?.user||{},name=String(user.fullName||'').trim().split(/\s+/),sig=result.signature||{};setSignatureFields({...sig,firstName:sig.firstName||name.shift()||'',lastName:sig.lastName||name.join(' '),phone:sig.phone||user.mobilePhone||user.fixedPhone||'',company:sig.company||S.company?.name||'',website:sig.website||S.company?.website||'',address:sig.address||S.company?.address||''});$('#signature-preview').textContent=result.preview||'';$('#signature-state').textContent='Signature chargée ; les coordonnées enregistrées dans votre profil sont préremplies.';}).catch(x=>{if($('#signature-state'))$('#signature-state').textContent='Signature indisponible : '+(x.message||'erreur serveur');});
-  $('#email-signature-form')?.addEventListener('submit',async ev=>{ev.preventDefault();const btn=$('#email-signature-form button[type="submit"]');btn.disabled=true;$('#signature-state').textContent='Enregistrement en cours…';try{const result=await api.saveEmailSignature(signaturePayload());$('#signature-preview').textContent=result.preview||'';$('#signature-state').textContent='Le serveur a confirmé l’enregistrement de la signature.';toast('Signature enregistrée.','success');}catch(x){$('#signature-state').textContent='Échec récupérable : '+(x.message||'erreur serveur');toast(x.message||'Signature non enregistrée.','error')}finally{btn.disabled=false;}});
+  const signatureFields=['signature-first','signature-last','signature-role','signature-company','signature-email-phone','signature-website','signature-address','signature-extra','signature-public-email'];
+  const signatureDirty=new Set();
+  const signaturePreviewLocal=()=>{const v=id=>($('#'+id)?.value||'').trim();const lines=[[v('signature-first'),v('signature-last')].filter(Boolean).join(' '),v('signature-role'),v('signature-company'),v('signature-email-phone'),v('signature-public-email'),v('signature-website'),v('signature-address'),...v('signature-extra').split(/\n/).map(x=>x.trim())].filter(Boolean);$('#signature-preview').textContent=lines.length?lines.join('\n'):'Aucun champ renseigné pour le moment.';};
+  signatureFields.forEach(id=>$('#'+id)?.addEventListener('input',()=>{signatureDirty.add(id);signaturePreviewLocal()}));
+  const setSignatureFields=(signature,preserveDirty=false)=>{const s=signature||{};const pairs={'signature-first':'firstName','signature-last':'lastName','signature-role':'jobTitle','signature-company':'company','signature-email-phone':'phone','signature-website':'website','signature-address':'address','signature-extra':'extra','signature-public-email':'publicEmail'};for(const [id,key] of Object.entries(pairs)){const el=$('#'+id);if(el&&!(preserveDirty&&signatureDirty.has(id)))el.value=s[key]||'';}$('#signature-enabled').checked=s.enabled!==false;$('#signature-quotes').checked=s.includeQuotes!==false;$('#signature-invoices').checked=s.includeInvoices!==false;$('#signature-professional').checked=s.includeProfessional!==false;};
+  const signaturePayload=()=>({enabled:$('#signature-enabled').checked,firstName:$('#signature-first').value.trim(),lastName:$('#signature-last').value.trim(),jobTitle:$('#signature-role').value.trim(),company:$('#signature-company').value.trim(),phone:$('#signature-email-phone').value.trim(),website:$('#signature-website').value.trim(),address:$('#signature-address').value.trim(),extra:$('#signature-extra').value,publicEmail:getActiveActivity()?$('#signature-public-email').value.trim():undefined,activityId:getActiveActivity()||undefined,includeQuotes:$('#signature-quotes').checked,includeInvoices:$('#signature-invoices').checked,includeProfessional:$('#signature-professional').checked});
+  Promise.all([api.getEmailSignature(getActiveActivity()),api.account().catch(()=>({user:{}}))]).then(([result,account])=>{const user=account?.user||{},name=String(user.fullName||'').trim().split(/\s+/),sig=result.signature||{};setSignatureFields({...sig,firstName:sig.firstName||name.shift()||'',lastName:sig.lastName||name.join(' '),phone:sig.phone||user.mobilePhone||user.fixedPhone||'',company:sig.company||S.company?.name||'',website:sig.website||S.company?.website||'',address:sig.address||S.company?.address||'',publicEmail:sig.publicEmail||S.activities.find(a=>a.id===getActiveActivity())?.public_email||''},true);const fs=$('#signature-fieldset');if(fs)fs.disabled=false;$('#email-signature-form')?.removeAttribute('aria-busy');if(signatureDirty.size)signaturePreviewLocal();else $('#signature-preview').textContent=result.preview||'';$('#signature-state').textContent='Signature chargée ; les coordonnées enregistrées sont préremplies.';}).catch(x=>{const fs=$('#signature-fieldset');if(fs)fs.disabled=false;$('#email-signature-form')?.removeAttribute('aria-busy');if($('#signature-preview'))$('#signature-preview').textContent='Aperçu indisponible : la signature enregistrée n’a pas pu être relue.';if($('#signature-state'))$('#signature-state').textContent='Signature indisponible : '+(x.message||'erreur serveur');});
+  $('#email-signature-form')?.addEventListener('submit',async ev=>{ev.preventDefault();const btn=$('#email-signature-form button[type="submit"]');btn.disabled=true;$('#signature-state').textContent='Enregistrement en cours…';try{const result=await api.saveEmailSignature(signaturePayload());signatureDirty.clear();$('#signature-preview').textContent=result.preview||'';$('#signature-state').textContent='Le serveur a confirmé l’enregistrement de la signature.';toast('Signature enregistrée.','success');}catch(x){$('#signature-state').textContent='Échec récupérable : '+(x.message||'erreur serveur');toast(x.message||'Signature non enregistrée.','error')}finally{btn.disabled=false;}});
   $('#signature-disable')?.addEventListener('click',async()=>{const payload=signaturePayload();payload.enabled=false;try{const result=await api.saveEmailSignature(payload);setSignatureFields(result.signature||payload);$('#signature-preview').textContent=result.preview||'';$('#signature-state').textContent='Signature désactivée côté serveur.';toast('Signature désactivée.','success')}catch(x){$('#signature-state').textContent='Échec : '+(x.message||'erreur serveur');toast(x.message||'Impossible de désactiver la signature.','error')}});
 
   // Détection SIRET/SIREN (D4) : implémentation partagée avec le parcours, au clic uniquement, propositions champ par champ.
@@ -373,7 +388,7 @@ export function bind(){
   all('.switch-activity').forEach(b=>b.onclick=async()=>{setActiveActivity(b.dataset.id);await hooks.refresh('settings')});
   all('.edit-activity').forEach(b=>b.onclick=async()=>{
     const a=S.activities.find(x=>x.id===b.dataset.id);const pf=await api.profiles().catch(()=>[]);
-    const m=modalForm('Modifier l’activité',activityForm(a,pf),async modal=>{await api.updateActivity(a.id,activityBody(modal));await hooks.refresh('settings')});
+    const m=modalForm('Modifier l’activité',activityForm(a,pf),async modal=>{await api.updateActivity(a.id,activityBody(modal,a));await hooks.refresh('settings')});
     fillActivityValues(m,a);wireFiscal(m,[]);wireActivityDetection(m,a);
   });
   all('.del-activity').forEach(b=>b.onclick=()=>confirmDelete('Supprimer cette activité et son catalogue (prestations, pièces, fournisseurs, garanties) ? Impossible si elle contient encore des clients, devis ou rendez-vous.',()=>api.deleteActivity(b.dataset.id),'Activité supprimée'));

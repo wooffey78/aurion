@@ -7,7 +7,7 @@ import { companyDisplayName } from './company.js';
 export type SignaturePurpose = 'quote' | 'invoice' | 'professional';
 export interface SignatureFields {
   enabled: boolean; firstName?: string; lastName?: string; jobTitle?: string; company?: string;
-  phone?: string; website?: string; address?: string; extra?: string;
+  phone?: string; website?: string; address?: string; extra?: string; publicEmail?: string;
   includeQuotes?: boolean; includeInvoices?: boolean; includeProfessional?: boolean;
   signatureHtml?: string; signatureText?: string;
 }
@@ -18,16 +18,19 @@ const safeHttps = (value: unknown) => { try { const u=new URL(clean(value)); ret
 function values(f: SignatureFields | null, fallbackCompany: string) {
   const name = [clean(f?.firstName), clean(f?.lastName)].filter(Boolean).join(' ');
   const company = clean(f?.company) || clean(fallbackCompany);
-  return [name, clean(f?.jobTitle), company, clean(f?.phone), clean(f?.website), clean(f?.address), ...clean(f?.extra).split(/\n/).map(clean)].filter(Boolean).filter((v,i,a)=>a.indexOf(v)===i);
+  return [name, clean(f?.jobTitle), company, clean(f?.phone), clean(f?.publicEmail), clean(f?.website), clean(f?.address), ...clean(f?.extra).split(/\n/).map(clean)].filter(Boolean).filter((v,i,a)=>a.indexOf(v)===i);
 }
 
-export async function loadSignature(orgId: string): Promise<SignatureFields | null> {
-  const r = (await query(`select es.*,o.name org_name,o.website org_website,trim(concat_ws(' · ',nullif(o.address,''),nullif(trim(concat_ws(' ',o.postal_code,o.city)),''))) org_address from organizations o left join email_signatures es on es.organization_id=o.id where o.id=$1`, [orgId])).rows[0];
+export async function loadSignature(orgId: string, activityId?: string | null): Promise<SignatureFields | null> {
+  // Lot 5 (points 6/9) : l'e-mail public vient de site_channels pour l'activité
+  // concernée (jamais l'e-mail de connexion/SMTP). Sans activité précisée, le
+  // canal actif le plus récent de l'organisation est utilisé.
+  const r = (await query(`select es.*,o.name org_name,o.website org_website,trim(concat_ws(' · ',nullif(o.address,''),nullif(trim(concat_ws(' ',o.postal_code,o.city)),''))) org_address,(select sc.contact_email from site_channels sc where sc.organization_id=o.id and ($2::uuid is null or sc.activity_id=$2::uuid) and sc.contact_email is not null and btrim(sc.contact_email)<>'' and exists(select 1 from activities a where a.id=sc.activity_id and a.organization_id=o.id) order by sc.active desc,sc.updated_at desc limit 1) public_email from organizations o left join email_signatures es on es.organization_id=o.id where o.id=$1`, [orgId, activityId || null])).rows[0];
   if (!r) return null;
   const fields: SignatureFields = {
     enabled: r.enabled ?? true, firstName: r.first_name, lastName: r.last_name, jobTitle: r.job_title,
     company: r.company || r.org_name, phone: r.phone, website: r.website || r.org_website,
-    address: r.address || r.org_address, extra: r.extra,
+    address: r.address || r.org_address, extra: r.extra, publicEmail: r.public_email || '',
     includeQuotes: r.include_quotes ?? true, includeInvoices: r.include_invoices ?? true,
     includeProfessional: r.include_professional ?? true,
   };
@@ -39,12 +42,19 @@ export async function loadSignature(orgId: string): Promise<SignatureFields | nu
 export async function saveSignature(orgId: string, f: SignatureFields) {
   const normalized: SignatureFields = {
     enabled: f.enabled !== false, firstName:clean(f.firstName), lastName:clean(f.lastName), jobTitle:clean(f.jobTitle),
-    company:clean(f.company), phone:clean(f.phone), website:clean(f.website), address:clean(f.address), extra:clean(f.extra),
+    company:clean(f.company), phone:clean(f.phone), website:clean(f.website), address:clean(f.address), extra:clean(f.extra), publicEmail:clean(f.publicEmail),
     includeQuotes:f.includeQuotes !== false, includeInvoices:f.includeInvoices !== false, includeProfessional:f.includeProfessional !== false,
   };
   const company = await companyDisplayName(orgId);
-  const signatureText = values(normalized, company).join('\n');
-  const signatureHtml = renderSignatureHtml(normalized, company);
+  // L'e-mail public est propre à une activité : il n'est PAS figé dans le
+  // texte/HTML stockés de la signature globale (sinon l'adresse de l'activité
+  // active au moment de l'enregistrement suivrait toutes les activités).
+  // loadSignature le réinjecte à chaque lecture depuis site_channels pour
+  // l'activité concernée ; le rendu vivant (signatureFor/signatureForEmail)
+  // l'inclut donc toujours à jour. Le texte stocké ne sert qu'à l'export.
+  const stored = { ...normalized, publicEmail: '' };
+  const signatureText = values(stored, company).join('\n');
+  const signatureHtml = renderSignatureHtml(stored, company);
   await query(`insert into email_signatures(organization_id,enabled,first_name,last_name,job_title,company,phone,website,address,extra,include_quotes,include_invoices,include_professional,signature_html,signature_text)
     values($1,$2,nullif($3,''),nullif($4,''),nullif($5,''),nullif($6,''),nullif($7,''),nullif($8,''),nullif($9,''),nullif($10,''),$11,$12,$13,$14,$15)
     on conflict(organization_id) do update set enabled=excluded.enabled,first_name=excluded.first_name,last_name=excluded.last_name,job_title=excluded.job_title,company=excluded.company,phone=excluded.phone,website=excluded.website,address=excluded.address,extra=excluded.extra,include_quotes=excluded.include_quotes,include_invoices=excluded.include_invoices,include_professional=excluded.include_professional,signature_html=excluded.signature_html,signature_text=excluded.signature_text,updated_at=now()`,
@@ -70,7 +80,7 @@ export function renderSignature(f: SignatureFields | null, fallbackCompany: stri
   return lines.length ? `\n\nCordialement,\n${lines.join('\n')}` : '';
 }
 export async function signatureFor(orgId: string, activityId?: string | null, purpose: SignaturePurpose = 'professional') {
-  const signature=await loadSignature(orgId);
+  const signature=await loadSignature(orgId, activityId);
   if(signature?.enabled===false) return '';
   if(purpose==='quote'&&signature?.includeQuotes===false) return '';
   if(purpose==='invoice'&&signature?.includeInvoices===false) return '';
@@ -81,7 +91,7 @@ export async function signatureFor(orgId: string, activityId?: string | null, pu
 
 /** Deux rendus cohérents de la même signature, selon les catégories activées. */
 export async function signatureForEmail(orgId: string, activityId?: string | null, purpose: SignaturePurpose = 'professional') {
-  const signature = await loadSignature(orgId);
+  const signature = await loadSignature(orgId, activityId);
   if (signature?.enabled === false) return { text: '', html: '' };
   if (purpose === 'quote' && signature?.includeQuotes === false) return { text: '', html: '' };
   if (purpose === 'invoice' && signature?.includeInvoices === false) return { text: '', html: '' };
