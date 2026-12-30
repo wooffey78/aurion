@@ -39,6 +39,17 @@ export interface MentionCtx {
 }
 const has = (text: string | undefined, re: RegExp) => !!text && re.test(text);
 
+/**
+ * Champs jamais renseignés : imports et anciens formulaires enregistrent la chaîne
+ * « null » (ou « undefined »…) au lieu d'une valeur absente. Une mention légale ne
+ * doit JAMAIS imprimer ces artefacts (constaté en production le 30/12/2026 : lignes
+ * « null » dans MENTIONS LÉGALES des devis/factures). Traités comme vides, ligne par
+ * ligne, exactement comme une colonne SQL NULL.
+ */
+const NULLISH = /^(null|undefined|nan|n\/a|none)$/i;
+export const cleanMentionField = (v: string | null | undefined): string =>
+  String(v ?? '').split(/\r?\n/).map(line => line.trim().split(/\s+/).filter(tok => tok && !NULLISH.test(tok)).join(' ')).filter(Boolean).join('\n');
+
 export function computeMentions(c: MentionCtx): Mention[] {
   const out: Mention[] = [];
   const t = c.existingText;
@@ -47,11 +58,12 @@ export function computeMentions(c: MentionCtx): Mention[] {
   // Référentiel conformité §08-1 (Service Public F31808) : les conditions d'escompte figurent
   // obligatoirement sur la facture — « néant » lorsqu'aucun escompte n'est pratiqué.
   if (c.kind === 'invoice') push('escompte', 'Escompte pour paiement anticipé : néant.', 'auto', undefined, /escompte/i);
-  const ident = [c.activity.legal_form, c.company.name, c.company.siren ? `SIREN ${c.company.siren}` : '', c.company.siret ? `SIRET ${c.company.siret}` : ''].filter(Boolean).join(' · ');
+  const legalForm = cleanMentionField(c.activity.legal_form);
+  const ident = [legalForm, c.company.name, c.company.siren ? `SIREN ${c.company.siren}` : '', c.company.siret ? `SIRET ${c.company.siret}` : ''].filter(Boolean).join(' · ');
   // Référentiel conformité §08-1 : pour un entrepreneur individuel, l'identité porte la mention
   // « Entrepreneur individuel (EI) » ; « micro-entreprise » est un régime, jamais une forme juridique.
   const EI_FORM = /^(ei|ei solo|micro-entrepreneur|micro entrepreneur|auto-entrepreneur|auto entrepreneur|entrepreneur individuel)$/i;
-  const identityText = c.activity.legal_form && EI_FORM.test(c.activity.legal_form)
+  const identityText = legalForm && EI_FORM.test(legalForm)
     ? `Entrepreneur individuel (EI) · ${c.company.name}${c.company.siren ? ` · SIREN ${c.company.siren}` : ''}${c.company.siret ? ` · SIRET ${c.company.siret}` : ''}`
     : ident;
   if (c.company.siret || c.company.siren) push('identity', identityText, 'provided', undefined, /SIRE[NT]/i);
@@ -67,19 +79,19 @@ export function computeMentions(c: MentionCtx): Mention[] {
     const d = Number(c.activity.quote_validity_days || 30);
     push('validity', `Devis valable ${d} jours à compter de sa date d’émission.`, c.activity.quote_validity_days ? 'provided' : 'auto', undefined, /valable|validité/i);
   } else {
-    const pt = (c.activity.payment_terms || '').trim();
+    const pt = cleanMentionField(c.activity.payment_terms);
     push('payment', pt || DEFAULT_PAYMENT_TERMS, pt ? 'provided' : 'auto', pt ? undefined : 'Formulation générale : à adapter dans Paramètres → Mentions légales si besoin.', /paiement|règlement|échéance|pénalités/i);
   }
   if (GOODS.includes(c.profileCode))
     push('legal-warranty', 'Garantie légale de conformité (articles L217-3 et suivants du Code de la consommation) et garantie des vices cachés (articles 1641 et suivants du Code civil) applicables à la vente de biens.', 'auto', undefined, /vices cachés|garantie légale/i);
-  const ins = (c.activity.insurance_info || '').trim();
+  const ins = cleanMentionField(c.activity.insurance_info);
   if (ins) push('insurance', ins, 'provided', undefined, /assur/i);
   else if (WORKS.includes(c.profileCode)) out.push({ key: 'insurance', text: '', source: 'needs_confirmation', note: 'Assurance professionnelle / décennale non renseignée (assureur, n° de contrat, couverture géographique) : à saisir, Aurion n’invente pas cette information.' });
-  const med = (c.activity.mediator_info || '').trim();
+  const med = cleanMentionField(c.activity.mediator_info);
   if (med) push('mediator', med, 'provided', undefined, /médiat/i);
   else if (CONSUMER.includes(c.profileCode)) out.push({ key: 'mediator', text: '', source: 'needs_confirmation', note: 'Médiateur de la consommation non renseigné : obligatoire pour les clients particuliers, à saisir.' });
-  const notes = normalizeVatNotice((c.activity.legal_notes || '').trim());
+  const notes = normalizeVatNotice(cleanMentionField(c.activity.legal_notes));
   if (notes) push('notes', notes, 'provided');
   return out;
 }
-export const mentionLines = (m: Mention[]) => m.filter(x => x.text && x.source !== 'detected').map(x => x.text);
+export const mentionLines = (m: Mention[]) => m.filter(x => x.source !== 'detected').map(x => cleanMentionField(x.text)).filter(Boolean);

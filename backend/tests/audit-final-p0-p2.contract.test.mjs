@@ -138,8 +138,8 @@ test('mention TVA : normalisation des textes libres et motif e-facture alignés'
   const ubl = read('backend/src/services/electronic-invoice-ubl.ts');
   const validate = read('backend/src/services/electronic-invoice-validate.ts');
   assert.match(mentions, /export function normalizeVatNotice/);
-  assert.match(mentions, /normalizeVatNotice\(\(c\.activity\.legal_notes/);
-  assert.match(renderer, /normalizeVatNotice\(x\.activity_cgv/);
+  assert.match(mentions, /normalizeVatNotice\(cleanMentionField\(c\.activity\.legal_notes\)\)/);
+  assert.match(renderer, /sanitizeCgv\(x\.cgv_snapshot\|\|x\.activity_cgv/);
   assert.match(renderer, /normalizeVatNotice\(replaced\)/);
   assert.match(ubl, /VAT_EXEMPTION_REASON = VAT_FRANCHISE_NOTICE/);
   // Validation : nouveau motif émis, ancien motif encore accepté (documents archivés).
