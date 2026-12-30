@@ -50,7 +50,7 @@ export async function quotePdf(organizationId:string,id:string){const theme=awai
  if(paid>0)rows.push(['Déjà réglé','− '+money(paid)]);
  if(credit>0)rows.push(['Avoirs émis','− '+money(credit)]);
  if(x.document_type==='invoice')rows.push(['Reste à régler TTC',money(due)]);
- rows.push(['Garantie',esc(x.warranty_text||'')],['CGV',esc(x.cgv_snapshot||x.activity_cgv||'')]);
+ const cgvName=clean(x.activity_name||x.company_name);const cgvText=esc(x.cgv_snapshot||x.activity_cgv||'');rows.push(['Garantie',esc(x.warranty_text||'')],['CGV',cgvName&&!/^(nouvelle entreprise|à configurer|a configurer)$/i.test(cgvName)?cgvText.replace(/\b(Nouvelle entreprise|À configurer|A configurer)\b/g,cgvName):cgvText]);
  return {buffer:await makePdf(title,{name:x.activity_name||x.company_name,activity:x.company_activity,siret:x.siret},rows,money(x.document_type==='invoice'?due:x.total_ttc),theme,x.created_at),row:x}}
 export async function clientPdf(organizationId:string,id:string){
   const sum=await clientSummary(organizationId,id);if(!sum)throw new Error('NOT_FOUND');
