@@ -210,8 +210,10 @@ test('bloc8: catégorie par ligne et par document + ventilation comptable sans d
   const authB = { authorization: `Bearer ${B.token}` };
   // Le versement libératoire n'est estimé QUE s'il est déclaré « oui » (jamais deviné).
   // La fixture déclare donc l'option pour vérifier la ventilation séparée cotisations / impôt.
+  // Base « facturé » déclarée explicitement : ce scénario ventile une facture émise
+  // impayée ; le défaut des nouvelles organisations est « encaissé » (migration 138).
   await mod.db.withTenant(A.organizationId, () => mod.db.query(
-    "update organizations set vl_option='oui',vl_verified=true,vl_effective_from='2026-01-01' where id=$1",
+    "update organizations set vl_option='oui',vl_verified=true,vl_effective_from='2026-01-01',revenue_basis='billed' where id=$1",
     [A.organizationId],
   ));
   const actA = (await mod.app.inject({ method: 'GET', url: '/activities', headers: auth })).json();

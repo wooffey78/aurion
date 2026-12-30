@@ -2776,7 +2776,7 @@ app.get('/interventions',async r=>(await query('select * from interventions wher
     // Bloc 9 — options fiscales déclarées (impôt dû : versement libératoire, jamais une cotisation).
     const fiscalOptions=await orgFiscalOptions(org);
     const warnings=[...new Set([...months.flatMap(m=>m.warnings||[]),...(byCategory.warnings||[]),...(legacyWarning?[legacyWarning]:[])])];
-    return{year,months:months.map(m=>({month:m.month,revenueHt:m.revenueHt,revenue:m.revenueHt,collectedTtc:m.collectedTtc||0,purchases:m.purchases,social:m.social,mileage:m.mileage,vat:m.vat,purchaseVat:m.purchaseVat,purchaseVatDefinitive:m.purchaseVatDefinitive||0,expenseReports:Number(m.expenseReports||0),invoiceCount:m.invoiceCount,warnings:m.warnings||[]})),invoices,expenseReportsHt,byCategory,fiscalOptions,warnings};
+    return{year,months:months.map(m=>({month:m.month,revenueHt:m.revenueHt,revenue:m.revenueHt,collectedTtc:m.collectedTtc||0,purchases:m.purchases,social:m.social,mileage:m.mileage,vat:m.vat,purchaseVat:m.purchaseVat,purchaseVatDefinitive:m.purchaseVatDefinitive||0,expenseReports:Number(m.expenseReports||0),invoiceCount:m.invoiceCount,invoicedHt:m.invoicedHt||0,invoicedCount:m.invoicedCount||0,warnings:m.warnings||[]})),invoices,expenseReportsHt,byCategory,fiscalOptions,warnings};
   });
   app.get('/forecast/assumptions',async r=>{
     const org=r.auth!.organizationId,aid=await ensureActivity(r,activityId(r));

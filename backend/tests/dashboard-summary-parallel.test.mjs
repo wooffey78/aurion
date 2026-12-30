@@ -30,7 +30,7 @@ test('dashboard summary executes independent reads concurrently without changing
 test('monthly accounting executes independent invoice, entry, expense, and refund queries concurrently', () => {
   // Notes de frais et remboursements émis sont des flux indépendants, exécutés ensemble.
   // Lot 1 — la requête legacy non rapproché rejoint le même Promise.all.
-  assert.match(accounting, /const \[inv,ent,exp,refunds,legacy\]=await Promise\.all\(\[query\(/);
+  assert.match(accounting, /const \[inv,ent,exp,refunds,issued,legacy\]=await Promise\.all\(\[query\(/);
   assert.match(accounting, /from expense_reports where organization_id=\$1 and activity_id=\$2/);
   assert.match(accounting, /from invoice_refunds r join quotes cn/);
   assert.match(accounting, /query\(\x60select to_char\(date_trunc\('month',entry_date\)/);

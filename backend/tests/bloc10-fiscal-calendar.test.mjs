@@ -109,6 +109,11 @@ test('bloc10: calendrier + seuils servis, alertes dédupliquées au journal, mar
   const mod = await boot();
   const A = await seedAccount(mod);
   const B = await seedAccount(mod);
+  // Base « facturé » déclarée explicitement : ce scénario mesure les seuils sur une
+  // facture émise impayée ; le défaut des nouvelles organisations est « encaissé »
+  // (migration 138).
+  await mod.db.withTenant(A.organizationId, () => mod.db.query(
+    "update organizations set revenue_basis='billed' where id=$1", [A.organizationId]));
   const auth = { authorization: `Bearer ${A.token}` };
   const authB = { authorization: `Bearer ${B.token}` };
 

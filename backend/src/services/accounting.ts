@@ -1,6 +1,6 @@
 import { query } from '../db.js';
 import { collectedPaymentsCte, unreconciledLegacyCte, legacyUnreconciledWarning, roundToCent } from './collected-revenue.js';
-export interface MonthRow { month:string; revenueHt:number; collectedTtc:number; vat:number; purchases:number; purchaseVat:number; purchaseVatDefinitive:number; social:number; mileage:number; invoiceCount:number; expenseReports?:number; warnings:string[] }
+export interface MonthRow { month:string; revenueHt:number; collectedTtc:number; vat:number; purchases:number; purchaseVat:number; purchaseVatDefinitive:number; social:number; mileage:number; invoiceCount:number; invoicedHt?:number; invoicedCount?:number; expenseReports?:number; warnings:string[] }
 const n=(v:any)=>Number(v||0);
 /** Comptabilité de trésorerie : chaque versement est affecté au mois d'encaissement,
  * le montant restant de la facture est d'abord affecté au principal puis aux majorations.
@@ -14,7 +14,7 @@ export async function monthlyAccounting(orgId:string,activityId:string,year?:num
  const entParams:any[]=[orgId,activityId];if(year)entParams.push(year);
  const act=(await query('select vat_rate,vat_regime from activities where id=$1 and organization_id=$2',[activityId,orgId]).catch(()=>({rows:[]}))).rows[0]||{};
  const franchise=Number(act.vat_rate??-1)===0||/franchise|293|CIBS/i.test(String(act.vat_regime||''));
- const [inv,ent,exp,refunds,legacy]=await Promise.all([query(`
+ const [inv,ent,exp,refunds,issued,legacy]=await Promise.all([query(`
    with ${collectedPaymentsCte({org:'$1',activity:'$2'})},
    payment_rows as (
      select cp.*,
@@ -71,13 +71,22 @@ export async function monthlyAccounting(orgId:string,activityId:string,year?:num
       coalesce((select sum(coalesce((c->>'rate')::numeric,0)) from jsonb_array_elements(case when jsonb_typeof(cn.contribution_snapshot)='array' then cn.contribution_snapshot else '[]'::jsonb end) c where coalesce(c->>'basis','ca_ht')='ca_ht'),cn.urssaf_rate,0)/100),0)::numeric social
     from invoice_refunds r join quotes cn on cn.id=r.credit_note_id and cn.organization_id=r.organization_id
     where r.organization_id=$1 and r.activity_id=$2 ${year?"and date_trunc('year',r.paid_at)=make_date($3,1,1)":''} group by 1`,entParams),
+  // Factures ÉMISES du mois (historique mensuel, anomalie 29/12/2026) : une facture
+  // émise impayée (ex. FAC-2026-0001, 130,00 €) doit apparaître dans l'historique,
+  // distincte des encaissements qui restent à 0,00 € tant qu'elle n'est pas réglée.
+  // Jamais additionnée au CA encaissé, aux cotisations ni au solde.
+  query(`select to_char(date_trunc('month',q.created_at),'YYYY-MM-DD') as "month",
+    coalesce(sum(q.total_ht),0)::numeric invoiced_ht, count(*)::int invoiced_count
+    from quotes q where q.organization_id=$1 and q.activity_id=$2 and q.document_type='invoice'
+      and lower(coalesce(q.status,'')) not in ('canceled','cancelled','annulé','annule','void','deleted','draft','brouillon')
+      ${year?"and date_trunc('year',q.created_at)=make_date($3,1,1)":''} group by 1`,params),
   // Legacy non rapproché, filtré par activité et année : avertissement par mois, 0 € encaissé.
   query(`with ${unreconciledLegacyCte({org:'$1',activity:'$2'})}
     select to_char(date_trunc('month',legacy_at),'YYYY-MM-DD') as "month",
            count(*)::int n, coalesce(sum(amount),0)::numeric total
     from unreconciled_legacy where legacy_at is not null ${year?"and date_trunc('year',legacy_at)=make_date($3,1,1)":''} group by 1`,params)]);
  const byMonth=new Map<string,MonthRow>();
- const blank=(month:string):MonthRow=>({month,revenueHt:0,collectedTtc:0,vat:0,purchases:0,purchaseVat:0,purchaseVatDefinitive:0,social:0,mileage:0,invoiceCount:0,warnings:[]});
+ const blank=(month:string):MonthRow=>({month,revenueHt:0,collectedTtc:0,vat:0,purchases:0,purchaseVat:0,purchaseVatDefinitive:0,social:0,mileage:0,invoiceCount:0,invoicedHt:0,invoicedCount:0,warnings:[]});
  for(const r of inv.rows){if(!r.month)continue;const k=String(r.month).slice(0,10);const row:MonthRow={...blank(k),revenueHt:n(r.revenue_ht),collectedTtc:n(r.collected_ttc),vat:n(r.vat),purchases:n(r.purchases),purchaseVat:n(r.purchase_vat),purchaseVatDefinitive:n(r.purchase_vat_definitive),social:n(r.social),mileage:n(r.mileage),invoiceCount:Number(r.invoice_count||0)};
    if(Number(r.purchase_vat_unknown||0)>0)row.warnings.push('TVA d’achat non renseignée en franchise en base (art. L. 233-3 du CIBS) sur au moins un document encaissé : charge définitive absente des coûts. Renseignez le taux fournisseur (ex. 20 %).');
    if(Number(r.social_rate_missing||0)>0)row.warnings.push('Cotisations non calculables sur au moins un encaissement : aucun taux (snapshot du document ou taux URSSAF historique) n’est enregistré. Le montant affiché est donc incomplet ; vérifiez le taux avant toute déclaration.');
@@ -89,8 +98,9 @@ export async function monthlyAccounting(orgId:string,activityId:string,year?:num
    if(franchise){cur.purchases+=n(r.ttc);cur.purchaseVatDefinitive+=n(r.vat);cur.expenseReports=(cur.expenseReports||0)+n(r.ttc);}
    else{cur.purchases+=n(r.ht);cur.purchaseVat+=n(r.vat);cur.expenseReports=(cur.expenseReports||0)+n(r.ht);}
    byMonth.set(k,cur)}
+ for(const r of issued.rows){if(!r.month)continue;const k=String(r.month).slice(0,10);const cur:MonthRow=byMonth.get(k)||blank(k);cur.invoicedHt=n(r.invoiced_ht);cur.invoicedCount=Number(r.invoiced_count||0);byMonth.set(k,cur)}
  for(const r of legacy.rows){if(!r.month)continue;const k=String(r.month).slice(0,10);const cur:MonthRow=byMonth.get(k)||blank(k);const w=legacyUnreconciledWarning(Number(r.n||0),n(r.total));if(w&&!cur.warnings.includes(w))cur.warnings.push(w);byMonth.set(k,cur)}
  // Arrondi au centime de chaque agrégat mensuel : aucun résidu flottant ne remonte à l'écran.
- for(const row of byMonth.values()){row.revenueHt=roundToCent(row.revenueHt);row.collectedTtc=roundToCent(row.collectedTtc);row.vat=roundToCent(row.vat);row.purchases=roundToCent(row.purchases);row.purchaseVat=roundToCent(row.purchaseVat);row.purchaseVatDefinitive=roundToCent(row.purchaseVatDefinitive);row.social=roundToCent(row.social);row.mileage=roundToCent(row.mileage);if(row.expenseReports!==undefined)row.expenseReports=roundToCent(row.expenseReports)}
+ for(const row of byMonth.values()){row.revenueHt=roundToCent(row.revenueHt);row.collectedTtc=roundToCent(row.collectedTtc);row.vat=roundToCent(row.vat);row.purchases=roundToCent(row.purchases);row.purchaseVat=roundToCent(row.purchaseVat);row.purchaseVatDefinitive=roundToCent(row.purchaseVatDefinitive);row.social=roundToCent(row.social);row.mileage=roundToCent(row.mileage);if(row.expenseReports!==undefined)row.expenseReports=roundToCent(row.expenseReports);row.invoicedHt=roundToCent(row.invoicedHt||0)}
  return [...byMonth.values()].sort((a,b)=>+new Date(b.month)-+new Date(a.month));
 }
