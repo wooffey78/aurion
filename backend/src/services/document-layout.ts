@@ -55,6 +55,11 @@ export function formatQty(n: unknown) {
 const totalLabel = (m: DocModel) => (m.kind === 'invoice' ? 'RESTE À RÉGLER TTC' : 'TOTAL TTC');
 // Pied de page : nom commercial uniquement (l'identité légale de l'émetteur ne figure pas sur les documents).
 const footerText = (m: DocModel) => m.company.name || 'Aurion';
+/** Artefacts d'import (« null », « null null », « undefined ») : jamais imprimés, ligne par ligne. */
+const NULLISH_TOKEN=/^(null|undefined|nan|n\/a|none)$/i;
+export const cleanDocText=(s:unknown):string=>String(s??'').split(/\r?\n/).map(line=>line.trim().split(/\s+/).filter(tok=>tok&&!NULLISH_TOKEN.test(tok)).join(' ')).filter(Boolean).join('\n');
+/** Adresse de l'émetteur affichée en en-tête (rue, puis code postal + ville), champs vides omis. */
+export const companyAddressLines=(m:DocModel):string[]=>{const street=cleanDocText(m.company.address);const city=[cleanDocText(m.company.postalCode),cleanDocText(m.company.city)].filter(Boolean).join(' ');const lines=[...street.split('\n').filter(Boolean)];if(city&&!lines.some(l=>l.toLowerCase().includes(city.toLowerCase())))lines.push(city);return lines};
 /** Logo exploitable par les moteurs PDF/DOCX/ODT : PNG ou JPEG uniquement (le WebP est refusé au téléversement avec message depuis le correctif 078). */
 const rasterLogo = (m: DocModel) => m.logo && (m.logo.mime === 'image/png' || m.logo.mime === 'image/jpeg') ? m.logo : null;
 const signatureText = 'Bon pour accord — date et signature du client';
@@ -161,14 +166,12 @@ export async function buildPdf(m: DocModel): Promise<Buffer> {
         doc.image(logo.data, L, 56, { fit: [fit.w, fit.h] });
         bandTop = 56 + fit.h + 12;
       }
-      const bandH = 56;
+      const addrLines = companyAddressLines(m);
+      const bandH = addrLines.length ? 78 : 56;
       rr(L, bandTop, W, bandH, 10).fill(NAVY);
-      if (!logo) {
-        doc.font(FB).fontSize(16).fillColor('#ffffff').text(m.company.name || 'Entreprise', L + 20, bandTop + 12, { width: W - 300, lineBreak: false, ellipsis: true });
-        doc.font(FR).fontSize(8).fillColor('#d8c39a').text(effectiveCompanyActivity(m), L + 20, bandTop + 34, { width: W - 300, lineBreak: false, ellipsis: true });
-      } else {
-        doc.font(FB).fontSize(15).fillColor('#ffffff').text(m.company.name || 'Entreprise', L + 20, bandTop + 10, { width: W - 300, lineBreak: false, ellipsis: true });
-      }
+      doc.font(FB).fontSize(logo ? 15 : 16).fillColor('#ffffff').text(m.company.name || 'Entreprise', L + 20, bandTop + 10, { width: W - 300, lineBreak: false, ellipsis: true });
+      const subLines = addrLines.length ? addrLines : (!logo && effectiveCompanyActivity(m) ? [effectiveCompanyActivity(m)] : []);
+      subLines.slice(0, 2).forEach((l, i) => doc.font(FR).fontSize(8.5).fillColor('#d8c39a').text(l, L + 20, bandTop + 32 + i * 13, { width: W - 300, lineBreak: false, ellipsis: true }));
       // Budget vertical du bandeau (56 pt) : titre 14 pt à +9 (≈ 25), numéro 10 pt à +27 (≈ 38),
       // date 8,5 pt à +40 (≈ 50) → 6 pt de marge basse. Les trois lignes sont forcées sur UNE ligne
       // (ellipsis) : un libellé long est tronqué au lieu de recouvrir la ligne suivante.
@@ -186,8 +189,10 @@ export async function buildPdf(m: DocModel): Promise<Buffer> {
         doc.image(logo.data, L, 56, { fit: [fit.w, fit.h] });
         leftY = 56 + fit.h + 14;
       }
+      const addrLines = companyAddressLines(m);
       if (V === 'minimal') {
         doc.font(FB).fontSize(logo ? 13 : 15).fillColor(ink).text((m.company.name || 'Entreprise').toUpperCase(), L, leftY, { width: LEFT_W, characterSpacing: 2, lineBreak: false, ellipsis: true });
+        addrLines.forEach((l, i) => doc.font(FR).fontSize(9).fillColor(muted).text(l, L, doc.y + 2, { width: LEFT_W, lineBreak: false, ellipsis: true }));
         doc.font(FB).fontSize(13).fillColor(ink).text(m.reminderLabel || m.title, R - 250, 58, { width: 250, align: 'right' });
         doc.font(FR).fontSize(9.5).fillColor(muted).text(`N° ${m.number} · émis le ${m.date}`, R - 250, 78, { width: 250, align: 'right' });
         var hEnd = Math.max(doc.y, 92);
@@ -195,6 +200,7 @@ export async function buildPdf(m: DocModel): Promise<Buffer> {
         var y = hEnd + 34;
       } else {
         doc.font(FB).fontSize(logo ? 15 : 17).fillColor(ink).text(m.company.name || 'Entreprise', L, leftY, { width: LEFT_W });
+        addrLines.forEach((l) => doc.font(FR).fontSize(9.5).fillColor(muted).text(l, L, doc.y + 2, { width: LEFT_W, lineBreak: false, ellipsis: true }));
         var hEnd = Math.max(doc.y, 96);
         doc.font(FB).fontSize(14).fillColor(accent).text(m.reminderLabel || m.title, R - 250, 56, { width: 250, align: 'right' });
         doc.font(FB).fontSize(11).fillColor(ink).text(`N° ${m.number}`, R - 250, 78, { width: 250, align: 'right' });
@@ -207,7 +213,7 @@ export async function buildPdf(m: DocModel): Promise<Buffer> {
     // 2 — carte Client : classic = carte claire pleine largeur · signature = encart crème bordé ·
     // minimal = libellé + contenu à l’encre, sans encart.
     const sameAddress = sameClientAddress(m);
-    const clientLines = [m.client.name || '—', ...(m.client.address ? ['Facturation :', ...m.client.address.split(/\r?\n/)] : []), ...(!sameAddress && m.client.interventionAddress ? [`Adresse d’intervention :`, ...m.client.interventionAddress.split(/\r?\n/)] : [])];
+    const clientAddr=cleanDocText(m.client.address),intervAddr=cleanDocText(m.client.interventionAddress);const clientLines = [cleanDocText(m.client.name) || '—', ...(clientAddr ? ['Facturation :', ...clientAddr.split(/\r?\n/)] : []), ...(!sameAddress && intervAddr ? [`Adresse d’intervention :`, ...intervAddr.split(/\r?\n/)] : [])];
     if (V === 'minimal') {
       y = need(y, 60);
       label('Client', L, y, W);
@@ -217,7 +223,7 @@ export async function buildPdf(m: DocModel): Promise<Buffer> {
       doc.moveTo(L, y).lineTo(R, y).lineWidth(0.5).strokeColor(line).stroke();
       y += 18;
     } else {
-      const ch = Math.max(60, 34 + clientLines.length * 11);
+      doc.font(FR).fontSize(9.5);const addrH=clientLines.length>1?doc.heightOfString(clientLines.slice(1).join('\n'),{width:W-32,lineGap:2}):0;const ch = Math.max(60, 52 + addrH + 8);
       y = need(y, ch + 8);
       rr(L, y, W, ch, 8).fillAndStroke(CARD, CARDLINE);
       label('Client', L + 16, y + 14, W - 32);
@@ -310,12 +316,21 @@ export async function buildPdf(m: DocModel): Promise<Buffer> {
       y += bh + 8;
     }
     if (m.amounts?.length) {
-      const bh = 18 + m.amounts.length * 18;
+      // Hauteur réelle par ligne : une valeur longue (mention CIBS) passe à la ligne
+      // sans recouvrir la ligne suivante (Total TTC).
+      const rows = m.amounts.map(([k, v]) => {
+        doc.font(FB).fontSize(10.5); const vh = doc.heightOfString(v, { width: 230 });
+        doc.font(FR).fontSize(10); const kh = doc.heightOfString(k, { width: W - 278 });
+        return { k, v, h: Math.max(18, Math.max(vh, kh) + 5) };
+      });
+      const bh = 16 + rows.reduce((s, r) => s + r.h, 0);
       y = need(y, bh + 8);
       rr(L, y, W, bh, 8).fillAndStroke(CARD, CARDLINE);
-      m.amounts.forEach(([k, v], i) => {
-        doc.font(FR).fontSize(10).fillColor(muted).text(k, L + 16, y + 10 + i * 18, { width: W - 200 });
-        doc.font(FB).fontSize(10.5).fillColor(ink).text(v, R - 180, y + 10 + i * 18, { width: 164, align: 'right' });
+      let ry = y + 10;
+      rows.forEach(({ k, v, h }) => {
+        doc.font(FR).fontSize(10).fillColor(muted).text(k, L + 16, ry, { width: W - 278 });
+        doc.font(FB).fontSize(10.5).fillColor(ink).text(v, R - 246, ry, { width: 230, align: 'right' });
+        ry += h;
       });
       y += bh + 8;
     }
@@ -384,7 +399,7 @@ export async function buildPdf(m: DocModel): Promise<Buffer> {
       } else {
         rr(L, y + 28, 280, 58, 8).lineWidth(0.7).strokeColor('#cbd5e1').stroke();
       }
-      y += 72 + 8;
+      y += 86 + 12;
     }
 
     // 7 — mentions légales puis conditions (discrètes)
@@ -491,6 +506,7 @@ export async function buildDocx(m: DocModel): Promise<Buffer> {
       left.push(new Paragraph({ spacing: { after: 120 }, children: [new ImageRun({ type: logo.mime === 'image/png' ? 'png' : 'jpg', data: logo.data, transformation: { width: fit.w, height: fit.h } })] }));
     }
     left.push(p(m.company.name || 'Entreprise', { size: 32, bold: true }));
+    for (const l of companyAddressLines(m)) left.push(p(l, { size: 19, color: MUTED, before: 30 }));
     kids.push(table([5600, CW - 5600], [new TableRow({ cantSplit: true, children: [
       cell(left, 5600),
       cell([p(m.reminderLabel || m.title, { size: 28, bold: true, color: ACC, align: AlignmentType.RIGHT }), p(`N° ${m.number}`, { bold: true, align: AlignmentType.RIGHT, before: 100 }), p(`Émis le ${m.date}`, { size: 20, color: MUTED, align: AlignmentType.RIGHT, before: 30 })], CW - 5600),
@@ -501,7 +517,7 @@ export async function buildDocx(m: DocModel): Promise<Buffer> {
 
   // 2 — carte Client : minimal = libellé + contenu sans encart ; classic = carte claire ;
   // signature = encart crème bordé bronze.
-  const addr = [...(m.client.address ? ['Facturation :', ...m.client.address.split(/\r?\n/)] : []), ...(!sameClientAddress(m) && m.client.interventionAddress ? ['Adresse d’intervention :', ...m.client.interventionAddress.split(/\r?\n/)] : [])];
+  const cAddr=cleanDocText(m.client.address),iAddr=cleanDocText(m.client.interventionAddress);const addr = [...(cAddr ? ['Facturation :', ...cAddr.split(/\r?\n/)] : []), ...(!sameClientAddress(m) && iAddr ? ['Adresse d’intervention :', ...iAddr.split(/\r?\n/)] : [])];
   if (PLAIN) {
     kids.push(label('Client'));
     kids.push(p(m.client.name || '—', { size: 24, bold: true }));
@@ -707,10 +723,10 @@ export function buildOdt(m: DocModel): Buffer {
   const cell = (style: string, inner: string) => `<table:table-cell table:style-name="${style}" office:value-type="string">${inner}</table:table-cell>`;
   const tbl = (name: string, cols: string[], rows: string) => `<table:table table:name="${name}" table:style-name="Tfull">${cols.map(c => `<table:table-column table:style-name="Col${c}"/>`).join('')}${rows}</table:table>`;
   const tr = (cells: string) => `<table:table-row>${cells}</table:table-row>`;
-  const addr = [...(m.client.address ? ['Facturation :', ...m.client.address.split(/\r?\n/)] : []), ...(!sameClientAddress(m) && m.client.interventionAddress ? ['Adresse d’intervention :', ...m.client.interventionAddress.split(/\r?\n/)] : [])].map(l => P('Pbody', l)).join('');
+  const cAddr=cleanDocText(m.client.address),iAddr=cleanDocText(m.client.interventionAddress);const addr = [...(cAddr ? ['Facturation :', ...cAddr.split(/\r?\n/)] : []), ...(!sameClientAddress(m) && iAddr ? ['Adresse d’intervention :', ...iAddr.split(/\r?\n/)] : [])].map(l => P('Pbody', l)).join('');
 
   const headerCell = V === 'signature' ? 'Cband' : 'Cplain';
-  let body = tbl('Entete', ['H1', 'H2'], tr(cell(headerCell, logoXml + P('Pcompany', m.company.name || 'Entreprise')) + cell(headerCell, P('Ptitle', m.reminderLabel || m.title) + P('Pnum', `N° ${m.number}`) + P('Pdate', `Émis le ${m.date}`))));
+  let body = tbl('Entete', ['H1', 'H2'], tr(cell(headerCell, logoXml + P('Pcompany', m.company.name || 'Entreprise') + companyAddressLines(m).map(l => P('Pmeta', l)).join('')) + cell(headerCell, P('Ptitle', m.reminderLabel || m.title) + P('Pnum', `N° ${m.number}`) + P('Pdate', `Émis le ${m.date}`))));
   body += '<text:p text:style-name="Pbar"/>';
   body += tbl('Cartes', ['F1'], tr(cell('Ccard', P('Plabel', 'Client') + P('Pname', m.client.name || '—') + addr)));
   body += P('Pspace', '');

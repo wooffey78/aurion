@@ -14,7 +14,7 @@ function money(v:any){return `${Number(v||0).toFixed(2).replace('.',',')} €`}
  * s'impriment jamais : ils deviennent une chaîne vide, comme sur les devis et factures.
  */
 const NULLISH=/^(null|undefined|nan|n\/a|none)$/i;
-function clean(v:any){if(v==null)return '';const s=String(v).trim();return NULLISH.test(s)?'':s}
+function clean(v:any){if(v==null)return '';return String(v).split(/\r?\n/).map(line=>line.trim().split(/\s+/).filter(tok=>tok&&!NULLISH.test(tok)).join(' ')).filter(Boolean).join('\n')}
 function esc(v:any){return clean(v)}
 /** Thème de l'organisation, partagé par TOUS les documents PDF (devis, factures, fiches). */
 async function documentTheme(organizationId:string){const row=(await query('select quote_template_style from document_themes where organization_id=$1',[organizationId])).rows[0];return themeForDocumentStyle(row?.quote_template_style)}
