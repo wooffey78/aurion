@@ -184,7 +184,7 @@ export interface CategorySplitResult {
  * document (fallback explicite), sinon « unassigned » (signalé, jamais silencieusement
  * affecté). Le versement libératoire est calculé séparément (impôt ≠ cotisation).
  */
-export function splitByCategory(lines: SplitLine[], docCategory: string | null | undefined, versions: MicroReferentialVersion[], dateISO: string): CategorySplitResult {
+export function splitByCategory(lines: SplitLine[], docCategory: string | null | undefined, versions: MicroReferentialVersion[], dateISO: string, basis: 'collected' | 'billed' = 'collected'): CategorySplitResult {
   const version = referentialForDate(versions, dateISO);
   const rows = new Map<string, CategorySplitRow>();
   const emptyRow = (category: MicroCategoryCode | 'unassigned'): CategorySplitRow => ({
@@ -232,7 +232,7 @@ export function splitByCategory(lines: SplitLine[], docCategory: string | null |
     taxTotal: Math.round(taxTotal * 100) / 100,
     unassignedHt: Math.round(unassignedHt * 100) / 100,
     warnings: [
-      ...(unassignedHt !== 0 ? [`CA encaissé non affecté à une catégorie (${Math.round(unassignedHt * 100) / 100} € HT) : cotisations non estimées sur cette part, mais elle compte dans les seuils. Affectez une catégorie.`] : []),
+      ...(unassignedHt !== 0 ? [`CA ${basis === 'billed' ? 'facturé' : 'encaissé'} non affecté à une catégorie (${Math.round(unassignedHt * 100) / 100} € HT) : cotisations non estimées sur cette part, mais elle compte dans les seuils. Affectez une catégorie.`] : []),
       ...(!version && caHt !== 0 ? ['Aucune version du référentiel micro en vigueur à la date d’encaissement : cotisations non estimées (0 € non silencieux).'] : []),
     ],
   };
@@ -269,9 +269,9 @@ export async function categoryAccounting(orgId: string, activityId: string | nul
   // hors lignes jusqu'au total_ht, fallback catégorie document par facture.
   const rows = (await ex.query(
     `select q.id invoice_id,to_char(q.created_at,'YYYY-MM-DD') invoice_date,q.total_ht,
-            q.activity_category doc_category,
+            coalesce(q.activity_category,a.fiscal_nature,case a.code when 'easyfixit' then 'services_bic' when 'easyweb' then 'services_bnc' end) doc_category,
             coalesce((select json_agg(json_build_object('amountHt',i.quantity*i.unit_price,'category',i.activity_category) order by i.position) from quote_items i where i.quote_id=q.id),'[]'::json) items
-     from quotes q
+     from quotes q left join activities a on a.id=q.activity_id and a.organization_id=q.organization_id
      where q.organization_id=$1 and q.document_type='invoice'
        and ($2::uuid is null or q.activity_id=$2::uuid)
        and date_trunc('year',q.created_at)=make_date($3,1,1)
@@ -295,7 +295,7 @@ export async function categoryAccounting(orgId: string, activityId: string | nul
     if (!perDate.has(date)) perDate.set(date, []);
     perDate.get(date)!.push(...lines);
   }
-  const parts = [...perDate.entries()].map(([date, lines]) => splitByCategory(lines, null, versions, date));
+  const parts = [...perDate.entries()].map(([date, lines]) => splitByCategory(lines, null, versions, date, 'billed'));
   return applyVlOption(mergeParts(parts), orgRow);
 }
 
@@ -326,14 +326,17 @@ async function collectedCategoryAccounting(
     `with ${collectedPaymentsCte({ org: '$1', activity: '$2', activityNullable: true })},
      movements as (
        select cp.quote_id,to_char(cp.paid_at,'YYYY-MM-DD') paid_date,cp.amount::numeric amount,
-              cp.total_ttc,cp.total_ht,cp.vat_rate,cp.activity_category doc_category
-       from collected_payments cp
+              cp.total_ttc,cp.total_ht,cp.vat_rate,
+              coalesce(cp.activity_category,a.fiscal_nature,case a.code when 'easyfixit' then 'services_bic' when 'easyweb' then 'services_bnc' end) doc_category
+       from collected_payments cp left join activities a on a.id=cp.activity_id and a.organization_id=cp.organization_id
        where cp.paid_at >= make_date($3,1,1) and cp.paid_at < make_date($3+1,1,1)
        union all
        select cn.id,to_char(r.paid_at,'YYYY-MM-DD'),-r.amount::numeric,
-              cn.total_ttc,cn.total_ht,cn.vat_rate,cn.activity_category
+              cn.total_ttc,cn.total_ht,cn.vat_rate,
+              coalesce(cn.activity_category,a2.fiscal_nature,case a2.code when 'easyfixit' then 'services_bic' when 'easyweb' then 'services_bnc' end)
        from invoice_refunds r join quotes invoice on invoice.id=r.invoice_id and invoice.organization_id=r.organization_id
        join quotes cn on cn.id=r.credit_note_id and cn.organization_id=r.organization_id
+       left join activities a2 on a2.id=cn.activity_id and a2.organization_id=cn.organization_id
        where r.organization_id=$1 and ($2::uuid is null or coalesce(r.activity_id,invoice.activity_id)=$2::uuid)
          and r.paid_at >= make_date($3,1,1) and r.paid_at < make_date($3+1,1,1)
          and invoice.document_type='invoice' and cn.document_type='credit_note'
