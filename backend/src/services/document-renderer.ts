@@ -28,7 +28,7 @@ const dateFr=(d:any)=>new Date(d||Date.now()).toLocaleDateString('fr-FR');
  * une colonne SQL NULL. La comparaison ignore la casse et les espaces de bord.
  */
 const NULLISH=/^(null|undefined|nan|n\/a|none)$/i;
-export const cleanText=(s:any):string=>{if(s==null)return '';const t=String(s).trim();return NULLISH.test(t)?'':t};
+export const cleanText=(s:any):string=>{if(s==null)return '';return String(s).split(/\r?\n/).map(line=>line.trim().split(/\s+/).filter(tok=>tok&&!NULLISH.test(tok)).join(' ')).filter(Boolean).join('\n')};
 
 export type DocData=Record<string,string>;
 
