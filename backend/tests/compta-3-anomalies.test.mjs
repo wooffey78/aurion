@@ -41,7 +41,7 @@ test('anomalie 1 — alerte libellée selon la base, jamais « encaissé » en b
 
 test('anomalie 1 — repli catégorie depuis l’activité (fiscal_nature, codes easyfixit/easyweb)', () => {
   const src = read('../src/services/micro-referential.ts');
-  assert.match(src, /coalesce\(q\.activity_category,a\.fiscal_nature,case a\.code when 'easyfixit' then 'services_bic' when 'easyweb' then 'services_bnc' end\)/);
+  assert.match(src, /coalesce\(q\.activity_category,a\.fiscal_nature,case when a\.code='easyfixit' then 'services_bic' when a\.code in \('easyweb','easyweb-dev'\) then 'services_bnc' end\)/);
   assert.match(src, /coalesce\(cp\.activity_category,a\.fiscal_nature/);
 });
 
@@ -75,4 +75,24 @@ test('anomalie 3 — historique mensuel : factures émises exposées, encaisseme
   assert.match(ui, /Number\(m\.invoicedCount\|\|0\)>0/);
   // Les factures émises ne sont jamais additionnées au CA encaissé.
   assert.doesNotMatch(src, /revenueHt\+=n\(r\.invoiced_ht\)|revenueHt=n\(r\.invoiced_ht\)/);
+});
+
+test('signature production — migration 139 : noms normalisés, fiscal_nature si NULL, détail par taux exacts', () => {
+  const sql = read('../migrations/139_compta_signature_production.sql');
+  // Codes onboarding (principale / easyweb-dev) : reconnaissance par nom, pas par code seed.
+  assert.match(sql, /regexp_replace\(lower\(a\.name\),'\[\^a-z0-9\]','','g'\)='easyfixit'/);
+  assert.match(sql, /in \('easywebdev','easyweb'\)/);
+  assert.match(sql, /set revenue_basis='collected'/);
+  // Nature fiscale posée seulement si absente, jamais écrasée.
+  assert.match(sql, /set fiscal_nature='services_bic'[\s\S]*?where fiscal_nature is null/);
+  assert.match(sql, /set fiscal_nature='services_bnc'[\s\S]*?where fiscal_nature is null/);
+  // Détail : agrégé 25,8 + exactement les 3 taux incohérents, noms/source libres.
+  assert.match(sql, /act\.urssaf_rate=25\.8/);
+  assert.match(sql, /c\.rate=21\.2\)=1/);
+  assert.match(sql, /c\.rate=0\.3\)=1/);
+  assert.match(sql, /c\.rate=0\.48\)=1/);
+  assert.match(sql, /when 21\.2 then 25\.6 when 0\.3 then 0\.2/);
+  assert.match(sql, /delete from activity_contributions\s+where activity_id=a\.id and rate=0\.48/);
+  // Aucune donnée comptable réécrite, aucun taux agrégé touché.
+  assert.doesNotMatch(sql, /update\s+quotes|update\s+invoice_payments|delete\s+from\s+quotes|set urssaf_rate/i);
 });
