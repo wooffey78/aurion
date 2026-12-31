@@ -107,3 +107,12 @@ test('signature production large — migration 140 : nom contenant la marque, ap
   assert.match(sql, /when 21\.2 then 25\.6 when 0\.3 then 0\.2/);
   assert.doesNotMatch(sql, /update\s+quotes|update\s+invoice_payments|delete\s+from\s+quotes|set urssaf_rate/i);
 });
+
+test('détail EasyWeb-Dev — migration 141 : lignes stockées BNC incohérentes, signature exacte', () => {
+  const sql = read('../migrations/141_easyweb_detail_fiscal_nature.sql');
+  assert.match(sql, /fiscal_nature='services_bnc'/);
+  assert.match(sql, /act\.urssaf_rate=25\.8/);
+  assert.match(sql, /sum\(c\.rate\).*=21\.98/);
+  assert.match(sql, /when 21\.2 then 25\.6 when 0\.3 then 0\.2/);
+  assert.doesNotMatch(sql, /update\s+quotes|update\s+invoice_payments|delete\s+from\s+quotes|set urssaf_rate/i);
+});

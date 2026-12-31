@@ -65,7 +65,7 @@ export async function syncPrimaryActivityFromOrganization(orgId: string, options
   const effectiveLegalForm=nextLegalForm||'EI_MICRO';
   const needsFiscalDetection=(!!nextLegalForm||missingContributions) && (!activity.configuration_defined || legalFormWasFilled || identityChanged || missingContributions);
   if(needsFiscalDetection){
-    const detected=detectFiscalSettings(effectiveLegalForm,p.code,nextName,nextDescription||'',{nafCode:orgRow.naf_code||null});
+    const detected=detectFiscalSettings(effectiveLegalForm,p.code,nextName,nextDescription||'',{nafCode:orgRow.naf_code||null,fiscalNature:activity.fiscal_nature||null});
     const autoSocial=missingContributions||!activity.configuration_defined||activity.social_auto_detected===true||legalFormWasFilled;
     const autoVat=missingContributions||!activity.configuration_defined||activity.vat_auto_detected===true||legalFormWasFilled;
     if(autoSocial){sets.push(`urssaf_rate=$${vals.length+1}`,`social_regime=$${vals.length+2}`,`social_auto_detected=true`);vals.push(detected.socialRate,detected.socialRegime)}

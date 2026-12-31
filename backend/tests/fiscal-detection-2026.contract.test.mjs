@@ -5,6 +5,7 @@
 // 2) La CFP suit le caractère commercial (0,10 %) ou artisanal (0,30 %) de l'activité BIC.
 // 3) Les professions CIPAV relèvent de 23,20 %, jamais de la branche BNC générique à 25,60 %.
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import {
   detectFiscalSettings,
@@ -112,4 +113,30 @@ test('les quatre taux de référence restent ceux du référentiel 2026', () => 
   assert.equal(detectContributionPresets('EI_MICRO', 'plumbing', '', '').socialRate, 21.2);
   assert.equal(detectContributionPresets('EI_MICRO', 'consulting', '', '').socialRate, 25.6);
   assert.equal(detectContributionPresets('EI_MICRO', 'consulting', 'Médecin libéral', '').socialRate, 23.2);
+});
+
+test('cotisations : la nature BIC/BNC de l’activité prime sur le code APE de l’entreprise', () => {
+  // Production Damien : entreprise réparation (APE 95.12), activité secondaire
+  // EasyWeb-Dev BNC. Sans la nature, le NAF d’entreprise imposait le détail
+  // artisan 21,2 + 0,3 + 0,48 malgré un agrégé enregistré de 25,8.
+  const web = detectFiscalSettings('EI_MICRO', 'web-development',
+    'EasyWeb-Dev développement et design web', 'Création de sites web',
+    { nafCode: '95.12Z', fiscalNature: 'services_bnc' });
+  assert.equal(web.microCategory, 'services_bnc');
+  assert.deepEqual(web.contributions.map(x => x.rate), [25.6, 0.2]);
+  assert.equal(web.socialRate, 25.8);
+  assert.ok(!web.contributions.some(x => /Taxe CMA/.test(x.name)), 'pas de taxe CMA en BNC');
+
+  const repair = detectFiscalSettings('EI_MICRO', 'smartphone-repair',
+    'EasyFixit réparation de smartphones', 'Réparation de smartphones',
+    { nafCode: '62.01Z', fiscalNature: 'services_bic' });
+  assert.equal(repair.microCategory, 'services_bic');
+  assert.deepEqual(repair.contributions.map(x => x.rate), [21.2, 0.3, 0.48]);
+  assert.equal(repair.socialRate, 21.98);
+
+  // L’écran Paramètres envoie la nature sélectionnée à la détection et la
+  // recalcule quand elle change (sinon l’affichage retombe sur le NAF).
+  const settings = readFileSync(new URL('../../assets/js/pages/dash/settings.js', import.meta.url), 'utf8');
+  assert.match(settings, /fiscalNature:form\.querySelector\('#fiscalNature'\)/);
+  assert.match(settings, /#fiscalNature'\)\?\.addEventListener\('change',update\)/);
 });
