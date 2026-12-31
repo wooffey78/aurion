@@ -136,7 +136,11 @@ const CIPAV_KEYWORDS = /cipav|avocat|notaire|architecte|expert[- ]?comptable|com
 const COMMERCE_KEYWORDS = /commerce|commer[çc]ant|boutique|magasin|n[ée]goce|e-?commerce|d[ée]taillant|[ée]picerie|primeur/;
 
 /** Catégorie micro-sociale réelle d'une activité (mots-clés explicites prioritaires). */
-export function microCategoryFor(profileCode:string, text:string, nafCode?:string|null):MicroCategory{
+export function microCategoryFor(profileCode:string, text:string, nafCode?:string|null, fiscalNature?:string|null):MicroCategory{
+  // La nature BIC/BNC portée par l'activité prime sur le code APE de l'entreprise :
+  // une activité secondaire BNC (ex. développement web) ne doit pas hériter du détail
+  // artisan BIC de l'activité principale (réparation) via le seul NAF d'entreprise.
+  if(fiscalNature&&['vente_bic','services_bic','services_bnc','services_bnc_cipav','specific'].includes(fiscalNature))return fiscalNature as MicroCategory;
   const t=String(text||'').toLowerCase();
   if(CIPAV_KEYWORDS.test(t))return 'services_bnc_cipav';
   if(COMMERCE_KEYWORDS.test(t)||/\bvente\b|revente/.test(t))return 'vente_bic';
@@ -178,14 +182,14 @@ export function detectVatRegime(input:{category:VatCategory;annualRevenueHt?:num
 }
 
 /** Cotisations micro-sociales d'une activité — la CFP commerce/artisanat et la CIPAV sont distinctes. */
-export function detectContributionPresets(legalForm:string, profileCode:string, activityName:string, description:string, nafCode?:string|null, commercial?:boolean|null){
+export function detectContributionPresets(legalForm:string, profileCode:string, activityName:string, description:string, nafCode?:string|null, commercial?:boolean|null, fiscalNature?:string|null){
   const code=normaliseForm(legalForm);
   const p=profileFor(activityName,description,profileCode);
   // Le titre du profil est une chaîne d'interface (« vente à la ferme », « vente directe »…) :
   // il ne doit pas décider de la catégorie micro. Seuls le nom et la description de l'activité
   // font foi, puis la catégorie par défaut du métier.
   const text=(activityName+' '+description).toLowerCase();
-  const category=microCategoryFor(p.code,text,nafCode);
+  const category=microCategoryFor(p.code,text,nafCode,fiscalNature);
   const isMicro=code==='EI_MICRO';
   let socialRate:number|null=null, socialRegime='À confirmer selon le régime social', cfpRate:number|null=null;
   const contributions:ContributionPreset[]=[];
@@ -213,7 +217,7 @@ export function detectContributionPresets(legalForm:string, profileCode:string, 
   return {category,socialRate,socialRegime,cfpRate,contributions,isMicro};
 }
 
-export function detectFiscalSettings(legalForm:string, profileCode:string, activityName:string, description:string, options:{annualRevenueHt?:number|null;vatRegime?:VatRegimeChoice|string|null;nafCode?:string|null;commercial?:boolean|null}={}){
+export function detectFiscalSettings(legalForm:string, profileCode:string, activityName:string, description:string, options:{annualRevenueHt?:number|null;vatRegime?:VatRegimeChoice|string|null;nafCode?:string|null;commercial?:boolean|null;fiscalNature?:string|null}={}){
   const code=normaliseForm(legalForm);
   // Aurion s'adresse aux micro-entrepreneurs. Une organisation dont la forme juridique n'a pas
   // encore été renseignée (installation locale, parcours d'accueil interrompu) ne doit pas perdre
@@ -222,7 +226,7 @@ export function detectFiscalSettings(legalForm:string, profileCode:string, activ
   const legalFormAssumed=!code;
   const effectiveForm=code||'EI_MICRO';
   const p=profileFor(activityName,description,profileCode);
-  const detected=detectContributionPresets(effectiveForm,p.code,activityName,description,options.nafCode,options.commercial);
+  const detected=detectContributionPresets(effectiveForm,p.code,activityName,description,options.nafCode,options.commercial,options.fiscalNature);
   let {contributions}=detected;
   const socialRate=detected.socialRate;
   let socialRegime=detected.socialRegime;

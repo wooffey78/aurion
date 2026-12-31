@@ -971,7 +971,7 @@ export async function businessRoutes(app:FastifyInstance){
     // encore configurée), le service de détection suppose le régime micro-entrepreneur et le signale
     // (legalFormAssumed + raison affichée). Refuser la requête privait les encarts de Paramètres du
     // préremplissage des cotisations, exactement quand l'utilisateur a le plus besoin d'aide.
-    const p=profileFor(String(b.name||''),String(b.description||''),b.profileCode);const detected=detectFiscalSettings(String(b.legalForm||''),p.code,String(b.name||''),String(b.description||''),{annualRevenueHt:b.annualRevenueHt??null,vatRegime:b.vatRegime??null,nafCode:b.nafCode??null});return {...detected,cgvText:defaultCgvFor(p.code,p.title,String(b.legalForm||''))};});
+    const p=profileFor(String(b.name||''),String(b.description||''),b.profileCode);const detected=detectFiscalSettings(String(b.legalForm||''),p.code,String(b.name||''),String(b.description||''),{annualRevenueHt:b.annualRevenueHt??null,vatRegime:b.vatRegime??null,nafCode:b.nafCode??null,fiscalNature:b.fiscalNature??null});return {...detected,cgvText:defaultCgvFor(p.code,p.title,String(b.legalForm||''))};});
   app.post('/activities/detect-legal-form',async(r,reply)=>{const b:any=r.body||{};return detectLegalFormFromProfile(String(b.name||''),String(b.description||''));});
   app.post('/activities/detect-profile',async(r,reply)=>{const b:any=r.body||{};
     // V2 (chantier 2) — moteur de propositions : plusieurs profils classés par pertinence,
@@ -1039,7 +1039,7 @@ export async function businessRoutes(app:FastifyInstance){
       await query('insert into activities(id,organization_id,code,name,description,legal_form,cgv_text,urssaf_rate,vat_rate,margin_min_percent,default_part_coefficient_percent,default_labor_coefficient_percent,fiscal_nature,fiscal_nature_confirmed_at) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,case when $14::boolean then now() else null end)',[id,r.auth!.organizationId,code,b.name.trim(),b.description||null,b.legalForm||null,b.cgvText||null,b.urssafRate===''?null:urssafRate,vatRate,marginMinPercent,partCoefficient,laborCoefficient,b.fiscalNature||null,b.fiscalNatureConfirmed===true&&Boolean(b.fiscalNature)]);
       if(b.profileCode&&PROFILE_CODES.includes(b.profileCode))await saveActivityProfileOverride(r.auth!.organizationId,id,b.profileCode);
       const profile=profileFor(b.name.trim(),b.description||'',b.profileCode);
-      const detected=detectFiscalSettings(String(b.legalForm||''),profile.code,b.name.trim(),b.description||'',{annualRevenueHt:b.annualRevenueHt??null,vatRegime:b.vatRegime??null,nafCode:b.nafCode??null});
+      const detected=detectFiscalSettings(String(b.legalForm||''),profile.code,b.name.trim(),b.description||'',{annualRevenueHt:b.annualRevenueHt??null,vatRegime:b.vatRegime??null,nafCode:b.nafCode??null,fiscalNature:b.fiscalNature??null});
       // Lot 3 (point 5) : détection seulement sur demande explicite, jamais si la
       // nature BIC/BNC est confirmée par l'utilisateur, et sans écraser un taux fourni.
       if(b.legalForm&&b.autoFiscalDetect===true&&b.fiscalNatureConfirmed!==true){
@@ -1115,7 +1115,7 @@ export async function businessRoutes(app:FastifyInstance){
     // ne réécrit ni les taux ni les CGV. Une valeur fournie dans ce PATCH gagne toujours.
     if(b.legalForm&&b.autoFiscalDetect===true&&b.fiscalNatureConfirmed!==true){
       const a=x.rows[0],p=profileFor(a.name,a.description||'',b.profileCode);
-      const detected=detectFiscalSettings(String(b.legalForm),p.code,a.name,a.description||'',{annualRevenueHt:b.annualRevenueHt??null,vatRegime:b.vatRegime??null,nafCode:b.nafCode??null});
+      const detected=detectFiscalSettings(String(b.legalForm),p.code,a.name,a.description||'',{annualRevenueHt:b.annualRevenueHt??null,vatRegime:b.vatRegime??null,nafCode:b.nafCode??null,fiscalNature:b.fiscalNature??a.fiscal_nature??null});
       const keepManualSocial=b.urssafRate!==undefined;
       const keepManualVat=b.vatRate!==undefined;
       const socialRate=keepManualSocial?Number(urssafRate):detected.socialRate;
