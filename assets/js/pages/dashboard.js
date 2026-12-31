@@ -51,7 +51,7 @@ function installServerStatusWatch(){
 }
 
 // Chargement ciblé : le noyau à chaque action, les jeux de données rares seulement quand leur écran l'exige.
-const EXTRAS={home:['timeMetrics','dashboardSummary'],settings:['company'],accounting:['accounting','treasury'],treasury:['treasury'],invoices:['treasury']};
+const EXTRAS={home:['timeMetrics','dashboardSummary'],settings:['company'],accounting:['accounting','treasury','fiscalCalendar'],treasury:['treasury'],invoices:['treasury']};
 const DATASETS={
   clients:['clients','quotes','appointments','devices','sav'],
   catalog:['parts','suppliers','interventions','supplies','warranties','policies','devices','sav'],
@@ -59,7 +59,7 @@ const DATASETS={
   quote:['clients','quotes','suppliers','parts','interventions','warranties','policies','sav'],
   invoices:['clients','quotes','treasury','sav'],
   agenda:['appointments','clients','quotes'],
-  accounting:['accounting','treasury','quotes','sav','expenseReports'],
+  accounting:['accounting','treasury','fiscalCalendar','quotes','sav','expenseReports'],
   treasury:['treasury','accounting','quotes','sav','expenseReports'],
   settings:['mail'],
   templates:['mail'],
@@ -80,13 +80,13 @@ async function load(extras=null,viewId=S.view){
     S.company=company;S.activities=activities;lastConfigLoadedAt=Date.now();
     if((!getActiveActivity()||!activities.some(a=>a.id===getActiveActivity()))&&activities[0])setActiveActivity(activities[0].id);
   }
-  const fallback={clients:[],quotes:[],appointments:[],suppliers:[],parts:[],interventions:[],supplies:[],warranties:[],policies:[],devices:[],sav:[] ,accounting:{},treasury:{},expenseReports:{expenses:[],totals:{}},mail:{configured:false},timeMetrics:null,dashboardSummary:S.dashboardCounters};
+  const fallback={clients:[],quotes:[],appointments:[],suppliers:[],parts:[],interventions:[],supplies:[],warranties:[],policies:[],devices:[],sav:[] ,accounting:{},treasury:{},fiscalCalendar:null,expenseReports:{expenses:[],totals:{}},mail:{configured:false},timeMetrics:null,dashboardSummary:S.dashboardCounters};
   const fetchers={
     clients:()=>api.clients(),quotes:()=>api.quotes(),appointments:()=>api.appointments(),
     suppliers:()=>api.suppliers(),parts:()=>api.parts(),interventions:()=>api.interventions(),
     supplies:()=>api.supplies(),warranties:()=>api.warranties(),policies:()=>api.warrantyPolicies(),
     devices:()=>api.devices(),sav:()=>api.sav(),
-    accounting:()=>api.accounting(S.accountingYear||new Date().getFullYear()),treasury:()=>api.treasury(),
+    accounting:()=>api.accounting(S.accountingYear||new Date().getFullYear()),treasury:()=>api.treasury(),fiscalCalendar:()=>api.fiscalCalendar(S.accountingYear||new Date().getFullYear()),
     mail:()=>api.mailStatus(),expenseReports:()=>api.expenseReports(S.accountingYear||new Date().getFullYear()),timeMetrics:()=>api.timeMetrics(),
     dashboardSummary:async()=>{const counters=await api.dashboardSummary(S.forecastMonths||6);try{const sub=await api.subscription();counters.trialDaysLeft=Number(sub.daysLeft||0);counters.subscription=sub}catch{}return counters;},
   };
@@ -124,7 +124,7 @@ async function load(extras=null,viewId=S.view){
   if(full||needConfig||!S.profile)S.profile=await safe(api.activityProfile(getActiveActivity()),S.profile||{},'profile');
 }
 
-const DATASET_LABELS={clients:'clients',quotes:'devis et factures',appointments:'rendez-vous',devices:'appareils',sav:'SAV',parts:'pièces et tarifs',suppliers:'fournisseurs',interventions:'prestations',supplies:'stocks',warranties:'garanties',policies:'politiques de garantie',accounting:'comptabilité',treasury:'trésorerie',expenseReports:'notes de frais',mail:'messagerie',timeMetrics:'indicateurs de temps',dashboardSummary:'indicateurs du tableau de bord',company:'profil de l’entreprise',activities:'activités',profile:'configuration de l’activité'};
+const DATASET_LABELS={clients:'clients',quotes:'devis et factures',appointments:'rendez-vous',devices:'appareils',sav:'SAV',parts:'pièces et tarifs',suppliers:'fournisseurs',interventions:'prestations',supplies:'stocks',warranties:'garanties',policies:'politiques de garantie',accounting:'comptabilité',treasury:'trésorerie',fiscalCalendar:'jauge TVA',expenseReports:'notes de frais',mail:'messagerie',timeMetrics:'indicateurs de temps',dashboardSummary:'indicateurs du tableau de bord',company:'profil de l’entreprise',activities:'activités',profile:'configuration de l’activité'};
 function viewDataNotice(id){
   const keys=new Set([...(DATASETS[id]||[]),...(EXTRAS[id]||[])]);
   if(['home','settings','quote','catalog'].includes(id)){keys.add('company');keys.add('activities');keys.add('profile');}
