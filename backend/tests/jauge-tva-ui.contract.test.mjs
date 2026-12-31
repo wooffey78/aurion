@@ -11,7 +11,8 @@ test('jauge TVA affichée : comptabilité charge /fiscal-calendar et rend vatGau
   const other = read('assets/js/pages/dash/other.js');
   assert.match(other, /vatGaugePanel\(S\.fiscalCalendar\?\.vatGauge\)/);
   assert.match(other, /data-vat-gauge/);
-  assert.match(other, /role="meter"/);
+  assert.match(other, /<meter class="vat-gauge-bar"/);
+  assert.doesNotMatch(other, / style=/);
   assert.match(other, /Alerte 80 %/);
   assert.match(other, /Jauge indisponible/);
   const css = read('assets/css/app.css');
