@@ -25,6 +25,7 @@ import { buildStructuredInvoice } from '../services/electronic-invoice.js';
 import { detectFiscalSettings, detectLegalFormFromProfile, isOwnerLegalFormAllowed, OWNER_LEGAL_FORM_REFUSAL, OWNER_LEGAL_FORMS } from '../services/fiscal-detection.js';
 import { MICRO_CATEGORIES, MICRO_CATEGORY_CODES, loadReferentialVersions, referentialForDate, splitByCategory, categoryAccounting, normalizeCategoryInput, BUILTIN_REFERENTIAL_2026 } from '../services/micro-referential.js';
 import { proposeCategoryFromNaf, proposeProfileFromNaf, proposeProfilesFromSignals } from '../services/micro-detection.js';
+import { computeVatGauge } from '../services/vat-gauge.js';
 import { urssafDeadlines, thresholdStatuses, recordThresholdAlerts, recordUpcomingFiscalDeadlines, loadThresholdsRef, type MicroCategoryForThreshold } from '../services/fiscal-calendar.js';
 import { profileCatalogStatus, PROFILE_CATALOG_VERSION } from '../services/profile-catalog.js';
 import { buildFec, revenueBookCsv, simplifiedLedgerCsv, contributionsTableCsv, revenueJournal, purchasesJournal } from '../services/accounting-export.js';
@@ -861,6 +862,9 @@ export async function businessRoutes(app:FastifyInstance){
     // 3e entrée = CA specific/non affecté : compté dans le plafond global (somme), pas dans la ligne vente (find = 1re entrée).
     const statuses=thresholdStatuses([{kind:'vente' as MicroCategoryForThreshold,caHt:caVent},{kind:'services' as MicroCategoryForThreshold,caHt:caServices},{kind:'vente' as MicroCategoryForThreshold,caHt:caOther}],year,marginsCfg,thresholds);
     try{await recordThresholdAlerts(org,year,statuses)}catch(e:any){r.log.warn({err:String(e?.message||e)},'fiscal alerts journal skipped')}
+    // Jauge TVA 2027 (Damien) : par activité + total, CA encaissé HT via categoryAccounting.
+    const acts=(await query('select id,code,name from activities where organization_id=$1 order by created_at,id',[org])).rows;
+    const vatGauge=computeVatGauge(year,await Promise.all(acts.map(async(a:any)=>({code:String(a.code||a.id),label:String(a.name||a.code||'Activité'),collectedHt:(await categoryAccounting(org,a.id,year)).caHt}))));
     return {
       year,
       periodicity:fiscal.urssafPeriodicity,
@@ -868,6 +872,7 @@ export async function businessRoutes(app:FastifyInstance){
       deadlines:urssafDeadlines(year,(fiscal.urssafPeriodicity as any)||null),
       referential:{version:thresholds.version,verifiedOn:thresholds.verifiedOn,source:thresholds.source},
       thresholds:statuses,
+      vatGauge,
       disclaimer:'Informations factuelles sans conseil fiscal. Pour toute question de régime ou d’option, consultez l’URSSAF, le portail autoentrepreneur ou votre expert-comptable.',
     };
   });
