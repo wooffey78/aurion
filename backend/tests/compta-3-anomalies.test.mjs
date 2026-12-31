@@ -41,8 +41,8 @@ test('anomalie 1 — alerte libellée selon la base, jamais « encaissé » en b
 
 test('anomalie 1 — repli catégorie depuis l’activité (fiscal_nature, codes easyfixit/easyweb)', () => {
   const src = read('../src/services/micro-referential.ts');
-  assert.match(src, /coalesce\(q\.activity_category,a\.fiscal_nature,case when a\.code='easyfixit' then 'services_bic' when a\.code in \('easyweb','easyweb-dev'\) then 'services_bnc' end\)/);
-  assert.match(src, /coalesce\(cp\.activity_category,a\.fiscal_nature/);
+  assert.match(src, /coalesce\(q\.activity_category,nullif\(a\.fiscal_nature,'specific'\),case when a\.code='easyfixit'.*like '%easyfixit%' then 'services_bic'.*like '%easyweb%' then 'services_bnc' end\)/);
+  assert.match(src, /coalesce\(cp\.activity_category,nullif\(a\.fiscal_nature,'specific'\)/);
 });
 
 test('anomalie 2 — migration 138 : détail EasyWeb-Dev 25,6 + 0,2 = 25,8, signature exacte seulement', () => {
@@ -94,5 +94,16 @@ test('signature production — migration 139 : noms normalisés, fiscal_nature s
   assert.match(sql, /when 21\.2 then 25\.6 when 0\.3 then 0\.2/);
   assert.match(sql, /delete from activity_contributions\s+where activity_id=a\.id and rate=0\.48/);
   // Aucune donnée comptable réécrite, aucun taux agrégé touché.
+  assert.doesNotMatch(sql, /update\s+quotes|update\s+invoice_payments|delete\s+from\s+quotes|set urssaf_rate/i);
+});
+
+test('signature production large — migration 140 : nom contenant la marque, après échec 139', () => {
+  const sql = read('../migrations/140_compta_signature_production_large.sql');
+  assert.match(sql, /like '%easyfixit%'/);
+  assert.match(sql, /like '%easyweb%'/);
+  assert.match(sql, /set revenue_basis='collected'/);
+  assert.match(sql, /fiscal_nature is null or fiscal_nature='specific'/);
+  assert.match(sql, /sum\(c\.rate\).*=21\.98/);
+  assert.match(sql, /when 21\.2 then 25\.6 when 0\.3 then 0\.2/);
   assert.doesNotMatch(sql, /update\s+quotes|update\s+invoice_payments|delete\s+from\s+quotes|set urssaf_rate/i);
 });
